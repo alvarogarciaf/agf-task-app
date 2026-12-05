@@ -19,6 +19,7 @@ export type TabUiState = {
    *  over its current route. The route remains the "previous screen". */
   objectId?: string
   objectMode?: "view" | "edit"
+  objectSelectDescription?: boolean
 }
 
 export type WorkspaceTab = {

@@ -19,6 +19,7 @@ import {
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
+  ArrowUpRight,
   Calendar,
   Check,
   Circle,
@@ -641,24 +642,29 @@ export function ListTableView({
         <div className="group/desc relative flex items-center gap-2 min-w-0">
           <span
             className={cn(
-              "truncate text-sm font-medium",
+              "truncate text-sm font-medium min-w-0 transition-all duration-200",
               isDone ? "text-muted-foreground line-through" : "text-foreground",
             )}
           >
             {item.description}
           </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onEditItem(item)
-            }}
-            className="ml-auto hidden group-hover/desc:inline-flex shrink-0 items-center gap-1 rounded border border-primary/40 bg-primary/5 px-1.5 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/10"
-            title="Edit full item"
+          <div
+            className="hidden group-hover/desc:flex absolute right-0 top-1/2 -translate-y-1/2 items-center gap-1.5 shrink-0 bg-background/90 backdrop-blur-sm pl-4 pr-1 py-1 rounded-l-md animate-fade-in z-10"
+            style={{ backgroundImage: "linear-gradient(to right, transparent, var(--background) 20%)" }}
           >
-            <Pencil className="h-3 w-3" />
-            <span>Edit</span>
-          </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onEditItem(item)
+              }}
+              className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/5 hover:bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary transition-colors cursor-pointer"
+              title="Open item"
+            >
+              <ArrowUpRight className="h-3.5 w-3.5" />
+              <span>Open</span>
+            </button>
+          </div>
         </div>
       )
     }
@@ -1227,8 +1233,8 @@ export function ListTableView({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-36">
               <DropdownMenuItem onClick={() => onEditItem(item)}>
-                <Pencil className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
-                Edit
+                <ArrowUpRight className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                Open
               </DropdownMenuItem>
               <DropdownMenuItem onClick={() => onToggleStatus(item.id)}>
                 {isDone ? (

@@ -2,10 +2,36 @@
 
 import { useEffect } from "react"
 import { toast } from "sonner"
+import { getStorageHealth, requestPersistentStorage } from "@/lib/storage-persistence"
 
 export function ServiceWorkerRegister() {
   useEffect(() => {
-    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    if (typeof window === "undefined") return;
+
+    let cancelled = false;
+    void requestPersistentStorage()
+      .then(() => getStorageHealth())
+      .then((health) => {
+        if (cancelled || !health.isLowSpace) return;
+        try {
+          if (sessionStorage.getItem("low_storage_warned") === "true") return;
+          sessionStorage.setItem("low_storage_warned", "true");
+        } catch {
+          // Ignore sessionStorage restrictions in private browsing
+        }
+        toast.warning("Device storage is running low", {
+          description:
+            "Your browser may clear local offline data if space runs out. Free up device space or clear the image cache in Settings → Sync & Debug.",
+          duration: 10000,
+        });
+      })
+      .catch(() => {});
+
+    if (!("serviceWorker" in navigator)) {
+      return () => {
+        cancelled = true;
+      };
+    }
 
     let activeRegistration: ServiceWorkerRegistration | null = null;
     let updateInterval: NodeJS.Timeout | null = null;
@@ -101,6 +127,7 @@ export function ServiceWorkerRegister() {
     navigator.serviceWorker.addEventListener("controllerchange", controllerChangeHandler);
 
     return () => {
+      cancelled = true;
       window.removeEventListener("focus", checkForUpdate);
       document.removeEventListener("visibilitychange", visibilityHandler);
       navigator.serviceWorker.removeEventListener("controllerchange", controllerChangeHandler);

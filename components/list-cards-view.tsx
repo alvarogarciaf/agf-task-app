@@ -19,6 +19,7 @@ import {
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
+  ArrowUpRight,
   Calendar,
   Check,
   ExternalLink,
@@ -26,7 +27,6 @@ import {
   LayoutGrid,
   Link2,
   MoreVertical,
-  Pencil,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -445,8 +445,8 @@ export function ListCardsView({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-36">
                 <DropdownMenuItem onClick={() => onEditItem(item)}>
-                  <Pencil className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
-                  Edit
+                  <ArrowUpRight className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                  Open
                 </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => onToggleStatus(item.id)}>
                   {isDone ? (

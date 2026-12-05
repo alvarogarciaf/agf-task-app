@@ -29,6 +29,7 @@ interface HomeViewProps {
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   onAddPerson?: (person: Omit<Person, "id">) => Promise<void>
 }
 
@@ -45,6 +46,7 @@ export function HomeView({
   onArchiveTask,
   onDeleteTask,
   onDeleteTasks,
+  onDuplicateTask,
   onAddPerson,
 }: HomeViewProps) {
   const { user } = useAuth()
@@ -359,6 +361,7 @@ export function HomeView({
               onArchiveTask={onArchiveTask}
               onDeleteTask={onDeleteTask}
               onDeleteTasks={onDeleteTasks}
+              onDuplicateTask={onDuplicateTask}
               itemNoun="item"
               emptyTitle={
                 inboxHasShowOnVisible

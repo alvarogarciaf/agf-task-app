@@ -166,9 +166,11 @@ export function ImageFieldInput({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const [urlInput, setUrlInput] = useState("")
+  const [showUrlInput, setShowUrlInput] = useState(false)
 
   useEffect(() => {
     setUrlInput("")
+    setShowUrlInput(false)
   }, [value])
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -198,10 +200,11 @@ export function ImageFieldInput({
     preloadImage(safeUrl)
     onChange(safeUrl)
     setUrlInput("")
+    setShowUrlInput(false)
   }
 
   return (
-    <div className={cn("flex flex-col", compact ? "gap-2" : "gap-2.5")}>
+    <div className={cn("flex min-w-0 w-full flex-col", compact ? "gap-2" : "gap-2.5")}>
       <input
         ref={fileInputRef}
         type="file"
@@ -211,42 +214,64 @@ export function ImageFieldInput({
       />
 
       {value ? (
-        <div className="flex items-center gap-2.5 rounded-md border border-border bg-muted/20 p-2">
-          <ImageThumbnail
-            src={value}
-            alt="Field preview"
-            onClick={onPreview ? () => onPreview(value) : undefined}
-            className={cn(
-              compact ? "h-12 w-12" : "h-16 w-16",
-              "shrink-0",
-              onPreview && "cursor-zoom-in",
+        <div className="flex min-w-0 w-full flex-col overflow-hidden rounded-lg border border-border bg-muted/20">
+          <div className="group/preview relative w-full overflow-hidden bg-muted/40">
+            <ImageThumbnail
+              src={value}
+              alt="Field preview"
+              onClick={onPreview ? () => onPreview(value) : undefined}
+              className={cn(
+                "w-full rounded-none border-0",
+                compact ? "h-24" : "h-44",
+                onPreview && "cursor-zoom-in",
+              )}
+            />
+            {onPreview && (
+              <button
+                type="button"
+                onClick={() => onPreview(value)}
+                className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground shadow-sm backdrop-blur-sm opacity-0 transition-opacity group-hover/preview:opacity-100"
+              >
+                <ExternalLink className="h-3 w-3" />
+                View full
+              </button>
             )}
-          />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs text-muted-foreground">{value}</p>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-              >
-                {uploading ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Upload className="h-3 w-3" />
-                )}
-                Replace
-              </button>
-              <button
-                type="button"
-                onClick={() => onChange(null)}
-                className="inline-flex items-center gap-1 rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
-              >
-                <Trash2 className="h-3 w-3" />
-                Remove
-              </button>
-            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 bg-card/60 px-2.5 py-2">
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            >
+              {uploading ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Upload className="h-3 w-3" />
+              )}
+              Replace
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowUrlInput((prev) => !prev)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
+                showUrlInput
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <Link2 className="h-3 w-3" />
+              Paste URL
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange(null)}
+              className="ml-auto inline-flex items-center gap-1 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
+            >
+              <Trash2 className="h-3 w-3" />
+              Remove
+            </button>
           </div>
         </div>
       ) : (
@@ -255,8 +280,8 @@ export function ImageFieldInput({
           disabled={uploading}
           onClick={() => fileInputRef.current?.click()}
           className={cn(
-            "flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-border bg-muted/20 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50",
-            compact ? "px-2.5 py-2" : "px-3 py-2.5",
+            "flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-muted/20 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50",
+            compact ? "px-2.5 py-2" : "px-3 py-3",
           )}
         >
           {uploading ? (
@@ -273,30 +298,32 @@ export function ImageFieldInput({
         </button>
       )}
 
-      <div className="flex items-center gap-1.5">
-        <input
-          type="url"
-          value={urlInput}
-          onChange={(e) => setUrlInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault()
-              e.stopPropagation()
-              handleApplyUrl()
-            }
-          }}
-          placeholder="Or paste image URL..."
-          className="flex h-8 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2.5 py-1 text-xs shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        />
-        <button
-          type="button"
-          onClick={handleApplyUrl}
-          disabled={!urlInput.trim()}
-          className="h-8 shrink-0 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40"
-        >
-          Apply
-        </button>
-      </div>
+      {(!value || showUrlInput) && (
+        <div className="flex min-w-0 w-full items-center gap-1.5">
+          <input
+            type="url"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                e.stopPropagation()
+                handleApplyUrl()
+              }
+            }}
+            placeholder="Or paste image URL..."
+            className="flex h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
+          <button
+            type="button"
+            onClick={handleApplyUrl}
+            disabled={!urlInput.trim()}
+            className="h-8 shrink-0 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40"
+          >
+            Apply
+          </button>
+        </div>
+      )}
     </div>
   )
 }

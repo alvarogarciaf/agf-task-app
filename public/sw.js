@@ -1,6 +1,41 @@
-const CACHE_NAME = "tasker-agf-v1795306620236";
+const CACHE_NAME = "tasker-agf-v1796125618544";
 const IMAGE_CACHE_NAME = "tasker-images-v1";
+const MAX_IMAGE_CACHE_ENTRIES = 60;
+const MAX_CACHED_IMAGE_BYTES = 5 * 1024 * 1024;
 const PRECACHE_URLS = ["/", "/manifest.json", "/logo.svg", "/placeholder.jpg"];
+
+/**
+ * Trims the image cache down to MAX_IMAGE_CACHE_ENTRIES, deleting the oldest entries first.
+ */
+async function trimImageCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= MAX_IMAGE_CACHE_ENTRIES) return;
+    const excessCount = keys.length - MAX_IMAGE_CACHE_ENTRIES;
+    await Promise.all(keys.slice(0, excessCount).map((req) => cache.delete(req)));
+  } catch {
+    // Ignore cache trim errors under storage pressure
+  }
+}
+
+/**
+ * Reclaims padded quota from previously cached opaque responses and trims excess entries.
+ */
+async function pruneOpaqueAndTrimImageCache() {
+  try {
+    const cache = await caches.open(IMAGE_CACHE_NAME);
+    const keys = await cache.keys();
+    for (const req of keys) {
+      const match = await cache.match(req);
+      if (match && match.type === "opaque") {
+        await cache.delete(req);
+      }
+    }
+    await trimImageCache(cache);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
 
 // Detect localhost to bypass caching for development HMR
 const isLocalhost = self.location.hostname === "localhost" || self.location.hostname === "127.0.0.1";
@@ -24,13 +59,16 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((names) =>
-      Promise.all(
-        names
-          .filter((name) => name !== CACHE_NAME && name !== IMAGE_CACHE_NAME)
-          .map((name) => caches.delete(name))
-      )
-    )
+    Promise.all([
+      caches.keys().then((names) =>
+        Promise.all(
+          names
+            .filter((name) => name !== CACHE_NAME && name !== IMAGE_CACHE_NAME)
+            .map((name) => caches.delete(name))
+        )
+      ),
+      pruneOpaqueAndTrimImageCache(),
+    ])
   );
   self.clients.claim();
 });
@@ -152,8 +190,14 @@ self.addEventListener("fetch", (event) => {
           }
           return fetch(request)
             .then((networkResponse) => {
-              if (networkResponse && (networkResponse.ok || networkResponse.type === "opaque")) {
-                cache.put(request, networkResponse.clone());
+              if (networkResponse && networkResponse.ok && networkResponse.type !== "opaque") {
+                const contentLength = Number(networkResponse.headers.get("content-length") || "0");
+                if (!(Number.isFinite(contentLength) && contentLength > MAX_CACHED_IMAGE_BYTES)) {
+                  cache
+                    .put(request, networkResponse.clone())
+                    .then(() => trimImageCache(cache))
+                    .catch(() => {});
+                }
               }
               return networkResponse;
             })
@@ -175,7 +219,10 @@ self.addEventListener("fetch", (event) => {
           .then((networkResponse) => {
             if (networkResponse.ok) {
               const clone = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(request, clone))
+                .catch(() => {});
             }
             return networkResponse;
           })
@@ -195,7 +242,10 @@ self.addEventListener("fetch", (event) => {
           .then((networkResponse) => {
             if (networkResponse.ok) {
               const clone = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(request, clone))
+                .catch(() => {});
             }
             return networkResponse;
           })
@@ -215,7 +265,10 @@ self.addEventListener("fetch", (event) => {
         .then((networkResponse) => {
           if (networkResponse.ok) {
             const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(request, clone))
+              .catch(() => {});
           }
           return networkResponse;
         })

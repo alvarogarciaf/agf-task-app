@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useEffect, useRef } from "react"
-import { Users, AlertCircle, Plus, Edit2, Trash2, Check, X, RefreshCw, Info, Database, Calendar, Copy, LogOut, Bell, BellOff, BellRing, CheckCircle2, XCircle, ShieldAlert, Eye, Download } from "lucide-react"
+import { Users, AlertCircle, Plus, Edit2, Trash2, Check, X, RefreshCw, Info, Database, Calendar, Copy, LogOut, Bell, BellOff, BellRing, CheckCircle2, XCircle, ShieldAlert, ShieldCheck, HardDrive, Eye, Download } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import { useGoogleCalendar } from "@/components/google-calendar-provider"
@@ -16,6 +16,14 @@ import { useDatabase } from "@/components/db-provider"
 import { useSubscription } from "@/hooks/use-subscription"
 import { useTodaySectionFilter, setTodaySectionFilter } from "@/lib/today-filter"
 import { useDefaultFilterMatchMode, setDefaultFilterMatchMode } from "@/lib/filter-match-mode"
+import { MAX_IMAGE_CACHE_ENTRIES } from "@/lib/image-cache"
+import {
+  clearImageCache,
+  formatBytes,
+  getStorageHealth,
+  requestPersistentStorage,
+  type StorageHealthStatus,
+} from "@/lib/storage-persistence"
 import { CreditCard, Loader2, Sparkles } from "lucide-react"
 import { useTour } from "@/components/onboarding/tour-provider"
 
@@ -585,6 +593,9 @@ export function SettingsView({
                 </div>
               </div>
 
+              {/* Local Storage Protection */}
+              <LocalStorageHealthCard />
+
               {/* Reset Database Section */}
               <div className="p-4 border border-orange-200 bg-orange-50 dark:bg-orange-950/20 dark:border-orange-900/30 rounded-lg">
                 <div className="flex items-start justify-between gap-4">
@@ -756,6 +767,9 @@ function NotificationsPanel({ userUid }: { userUid?: string }) {
         setIsSubscribing(false)
         return
       }
+
+      // Notification permission helps Chromium auto-grant persistent storage
+      void requestPersistentStorage()
 
       // Get the service worker registration and subscribe
       const registration = await navigator.serviceWorker.ready
@@ -1334,6 +1348,178 @@ function ReplayTutorialSetting() {
         <Sparkles className="h-4 w-4 text-primary" />
         Replay tutorial
       </button>
+    </div>
+  )
+}
+
+function LocalStorageHealthCard() {
+  const [health, setHealth] = useState<StorageHealthStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [isRequesting, setIsRequesting] = useState(false)
+  const [isClearing, setIsClearing] = useState(false)
+
+  const refreshHealth = async () => {
+    setLoading(true)
+    try {
+      const next = await getStorageHealth()
+      setHealth(next)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshHealth()
+  }, [])
+
+  const handleRequestPersistence = async () => {
+    setIsRequesting(true)
+    try {
+      const res = await requestPersistentStorage()
+      const updated = await getStorageHealth()
+      setHealth(updated)
+      if (res.persisted || updated.persisted) {
+        toast.success("Persistent storage protection is active!")
+      } else {
+        toast.info(
+          "Browser kept best-effort storage. Installing to Home Screen or enabling Notifications helps mobile browsers grant persistence."
+        )
+      }
+    } finally {
+      setIsRequesting(false)
+    }
+  }
+
+  const handleClearImages = async () => {
+    setIsClearing(true)
+    try {
+      const cleared = await clearImageCache()
+      const updated = await getStorageHealth()
+      setHealth(updated)
+      if (cleared) {
+        toast.success("Image cache cleared. Your local database and login stay untouched.")
+      } else {
+        toast.error("Could not clear image cache in this browser.")
+      }
+    } finally {
+      setIsClearing(false)
+    }
+  }
+
+  const hasUsageEstimate =
+    health !== null &&
+    health.usageBytes !== null &&
+    health.quotaBytes !== null &&
+    health.quotaBytes > 0
+  const percentUsed = hasUsageEstimate
+    ? Math.min(100, Math.round(((health.usageBytes ?? 0) / (health.quotaBytes ?? 1)) * 100))
+    : 0
+
+  return (
+    <div className="p-4 rounded-lg border border-border">
+      <div className="flex items-center justify-between mb-3">
+        <h4 className="text-sm font-medium flex items-center gap-2">
+          <HardDrive className="h-4 w-4 text-muted-foreground" />
+          Local Storage Protection
+        </h4>
+        <button
+          type="button"
+          onClick={() => void refreshHealth()}
+          disabled={loading || isRequesting || isClearing}
+          title="Refresh storage status"
+          aria-label="Refresh storage status"
+          className="inline-flex items-center justify-center rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:opacity-50"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+        </button>
+      </div>
+
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="text-muted-foreground">Persistence Status</span>
+          {!health ? (
+            <span className="text-muted-foreground">Checking...</span>
+          ) : health.persisted ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-2 py-0.5 font-medium text-green-600 dark:text-green-400">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Protected (Persistent)
+            </span>
+          ) : health.supported ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 font-medium text-amber-600 dark:text-amber-400">
+              <ShieldAlert className="h-3.5 w-3.5" />
+              Best-Effort (At Risk)
+            </span>
+          ) : (
+            <span className="text-muted-foreground font-medium">Not Supported</span>
+          )}
+        </div>
+
+        {hasUsageEstimate && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-muted-foreground">Estimated Storage Usage</span>
+              <span className="font-mono">
+                {formatBytes(health.usageBytes ?? 0)} / {formatBytes(health.quotaBytes ?? 0)} ({percentUsed}%)
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-all",
+                  health.isLowSpace ? "bg-amber-500" : "bg-primary"
+                )}
+                style={{ width: `${percentUsed}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {health?.isLowSpace && (
+          <div className="p-3 rounded bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              Available browser storage is running low. Free up device space or clear the image cache below to reduce the risk of browser eviction.
+            </span>
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-border flex items-center justify-between gap-3 text-xs">
+          <div>
+            <span className="text-muted-foreground">Image Cache: </span>
+            <span className="font-mono">
+              {health?.imageCacheCount ?? 0} / {MAX_IMAGE_CACHE_ENTRIES}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleClearImages()}
+            disabled={isClearing}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted transition-colors disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+            {isClearing ? "Clearing..." : "Clear Image Cache"}
+          </button>
+        </div>
+
+        {health?.supported && !health.persisted && (
+          <div className="pt-2 border-t border-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {health.isStandalonePwa
+                ? "Enabling Notifications or using the installed app regularly helps mobile browsers auto-grant persistent storage."
+                : "Installing this app to your Home Screen and enabling Notifications helps mobile browsers auto-grant persistent storage."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleRequestPersistence()}
+              disabled={isRequesting}
+              className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {isRequesting ? "Requesting..." : "Request Protection"}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

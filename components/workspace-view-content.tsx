@@ -73,6 +73,7 @@ interface WorkspaceViewContentProps {
   onArchiveTask: (id: string) => Promise<void>
   onDeleteTask: (id: string) => Promise<void>
   onDeleteTasks?: (ids: string[]) => Promise<void>
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   onAddProject: (p: Omit<Project, "id">) => Promise<void>
   onUpdateProject: (p: Project) => Promise<void>
   onDeleteProject: (id: string) => Promise<void>
@@ -122,6 +123,7 @@ export function WorkspaceViewContent({
   onArchiveTask,
   onDeleteTask,
   onDeleteTasks,
+  onDuplicateTask,
   onAddProject,
   onUpdateProject,
   onDeleteProject,
@@ -165,6 +167,7 @@ export function WorkspaceViewContent({
     onArchiveTask,
     onDeleteTask,
     onDeleteTasks,
+    onDuplicateTask,
     onCreate: onCreateTask,
     onAddPerson: onInsertPerson,
     hideDesktopAdd,
@@ -270,6 +273,7 @@ export function WorkspaceViewContent({
           onArchiveTask={onArchiveTask}
           onDeleteTask={onDeleteTask}
           onDeleteTasks={onDeleteTasks}
+          onDuplicateTask={onDuplicateTask}
           onCreate={onCreateNote}
           initialTagId={ui.initialTagId}
           fullWidthOnMobile={true}

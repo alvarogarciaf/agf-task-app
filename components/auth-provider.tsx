@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useState, useRef, ReactNode } fro
 import { onAuthStateChanged, signOut as firebaseSignOut, User } from "firebase/auth"
 import { auth, firestoreDb } from "@/lib/firebase/config"
 import { getFirestore } from "firebase/firestore"
+import { requestPersistentStorage } from "@/lib/storage-persistence"
 
 const CACHED_USER_KEY = "tasker_cached_user"
 
@@ -106,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (firebaseUser) {
         setUser(firebaseUser)
         setCachedUser(firebaseUser)
+        void requestPersistentStorage()
         // Publish email to directory for linking ONLY IF verified
         if (firebaseUser.email && firebaseUser.emailVerified) {
           publishToDirectory(firebaseUser)

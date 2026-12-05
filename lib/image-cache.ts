@@ -5,6 +5,33 @@ const memoryImageCache = new Set<string>()
 const preloadedElements: HTMLImageElement[] = []
 
 export const IMAGE_CACHE_NAME = "tasker-images-v1"
+export const MAX_IMAGE_CACHE_ENTRIES = 60
+export const MAX_CACHED_IMAGE_BYTES = 5 * 1024 * 1024
+
+/**
+ * Clears the in-memory image preload tracking state.
+ */
+export function clearMemoryImageCache(): void {
+  memoryImageCache.clear()
+  preloadedElements.length = 0
+}
+
+/**
+ * Trims a CacheStorage instance down to maxEntries by removing the oldest entries first.
+ */
+async function trimImageCache(
+  cache: Cache,
+  maxEntries = MAX_IMAGE_CACHE_ENTRIES
+): Promise<void> {
+  try {
+    const keys = await cache.keys()
+    if (keys.length <= maxEntries) return
+    const excessCount = keys.length - maxEntries
+    await Promise.all(keys.slice(0, excessCount).map((req) => cache.delete(req)))
+  } catch {
+    // CacheStorage unavailable or trimmed concurrently
+  }
+}
 
 /**
  * Preloads an image into browser memory and CacheStorage so it is available locally instantly.
@@ -39,8 +66,18 @@ export function preloadImage(url: string | null | undefined): void {
           if (!existing) {
             return fetch(trimmed, { mode: "cors" })
               .then((res) => {
-                if (res && (res.ok || res.type === "opaque")) {
-                  return cache.put(trimmed, res.clone())
+                if (res && res.ok && res.type !== "opaque") {
+                  const contentLengthHeader = res.headers.get("content-length")
+                  const contentLength = contentLengthHeader ? Number(contentLengthHeader) : 0
+                  if (Number.isFinite(contentLength) && contentLength > MAX_CACHED_IMAGE_BYTES) {
+                    return
+                  }
+                  return cache
+                    .put(trimmed, res.clone())
+                    .then(() => trimImageCache(cache))
+                    .catch(() => {
+                      // Ignore QuotaExceededError or write failure
+                    })
                 }
               })
               .catch(() => {

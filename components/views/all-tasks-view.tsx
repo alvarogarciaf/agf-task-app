@@ -15,6 +15,7 @@ interface AllTasksViewProps {
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   initialContextId?: string | null
   initialContextIds?: string[]
   initialPersonId?: string | null

@@ -18,11 +18,15 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ExternalLink,
+  Pencil,
   Trash2,
+  Type,
 } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import { markdownToHtml, htmlToMarkdown } from "@/lib/markdown"
+import { copyTextToClipboard } from "@/lib/public-pages-client"
 import {
   Dialog,
   DialogContent,
@@ -2323,6 +2327,17 @@ function EditorSurface({
     }
   }
 
+  const handleCopyLink = async (url: string) => {
+    const copied = await copyTextToClipboard(url)
+    if (copied) {
+      toast.success("Link copied to clipboard")
+    } else {
+      toast.error("Failed to copy link")
+    }
+    setActiveLinkMenu(null)
+    setEditingLink(null)
+  }
+
   const toolbarButton = "inline-flex h-11 w-11 md:h-7 md:w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
   const iconClass = "h-5 w-5 md:h-4 md:w-4"
 
@@ -2521,7 +2536,7 @@ function EditorSurface({
           <div
             className="context-menu-popover fixed z-[100] bg-popover text-popover-foreground rounded-md border shadow-md flex flex-col p-1 w-64 animate-in fade-in zoom-in-95 duration-100"
             style={{
-              top: Math.min(activeLinkMenu.rect.bottom + 8, typeof window !== 'undefined' ? window.innerHeight - 200 : 0),
+              top: Math.max(16, Math.min(activeLinkMenu.rect.bottom + 8, typeof window !== 'undefined' ? window.innerHeight - 220 : 0)),
               left: Math.max(16, Math.min(activeLinkMenu.rect.left, typeof window !== 'undefined' ? window.innerWidth - 272 : 0)),
             }}
           >
@@ -2559,9 +2574,19 @@ function EditorSurface({
               </div>
             ) : activeLinkMenu.type === "card" ? (
               <>
+                <button
+                  type="button"
+                  className="group flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
+                  onClick={() => {
+                    void handleCopyLink(activeLinkMenu.url);
+                  }}
+                >
+                  <LinkIcon className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-accent-foreground" />
+                  <span className="flex-1 text-left">Copy link</span>
+                </button>
                 <button 
                   type="button"
-                  className="flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
+                  className="group flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
                   onClick={() => {
                     commitUndoCheckpoint();
                     activeLinkMenu.element.outerHTML = `<a href="${activeLinkMenu.url}" target="_blank" rel="noopener noreferrer" class="text-primary hover:underline font-semibold">${activeLinkMenu.url}</a>`;
@@ -2571,6 +2596,7 @@ function EditorSurface({
                     setActiveLinkMenu(null);
                   }}
                 >
+                  <Type className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-accent-foreground" />
                   <span className="flex-1 text-left">Show link only</span>
                 </button>
                 <button 
@@ -2586,6 +2612,7 @@ function EditorSurface({
                     setActiveLinkMenu(null);
                   }}
                 >
+                  <Trash2 className="h-4 w-4 shrink-0" />
                   <span className="flex-1 text-left">Delete link</span>
                 </button>
               </>
@@ -2593,21 +2620,33 @@ function EditorSurface({
               <>
                 <button 
                   type="button"
-                  className="flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
+                  className="group flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
                   onClick={() => {
                     window.open(activeLinkMenu.url, "_blank");
                     setActiveLinkMenu(null);
                   }}
                 >
+                  <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-accent-foreground" />
                   <span className="flex-1 text-left">Follow link</span>
+                </button>
+                <button
+                  type="button"
+                  className="group flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
+                  onClick={() => {
+                    void handleCopyLink(activeLinkMenu.url);
+                  }}
+                >
+                  <LinkIcon className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-accent-foreground" />
+                  <span className="flex-1 text-left">Copy link</span>
                 </button>
                 <button 
                   type="button"
-                  className="flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
+                  className="group flex items-center gap-2 rounded-sm px-2 py-3 md:py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer"
                   onClick={() => {
                     setEditingLink({ url: activeLinkMenu.url, text: activeLinkMenu.text || "" });
                   }}
                 >
+                  <Pencil className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-accent-foreground" />
                   <span className="flex-1 text-left">Edit link</span>
                 </button>
                 <button 
@@ -2623,6 +2662,7 @@ function EditorSurface({
                     setActiveLinkMenu(null);
                   }}
                 >
+                  <Trash2 className="h-4 w-4 shrink-0" />
                   <span className="flex-1 text-left">Delete link</span>
                 </button>
               </>

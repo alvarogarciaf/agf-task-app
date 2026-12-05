@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useRef, useCallback, useEffect, memo } from "react"
-import { Plus, Calendar, Circle, CircleCheck, Check, Columns3, ExternalLink, Globe, RotateCcw, MoreVertical, Archive, Trash2, Minus, Lock, Pencil, FileText, ArrowLeftRight, ArrowUpRight, GripVertical, Share2 } from "lucide-react"
+import { Plus, Calendar, Circle, CircleCheck, Check, Columns3, Copy, ExternalLink, Globe, RotateCcw, MoreVertical, Archive, Trash2, Minus, Lock, Pencil, FileText, ArrowLeftRight, ArrowUpRight, GripVertical, Share2 } from "lucide-react"
 import { ProjectChip } from "@/components/project-select"
 import { ObjectIcon } from "@/components/ui/object-icon"
 import { ICONS } from "@/lib/constants"
@@ -121,6 +121,7 @@ interface TasksTableProps {
   onUpdate: (task: Task) => void
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   /** When true, render note-appropriate UI (no status/urgency semantics). */
   notesMode?: boolean
   /** Columns that should never appear or be toggleable in this instance. */
@@ -155,7 +156,7 @@ interface TasksTableProps {
   isNested?: boolean
   onReorderTasks?: (activeId: string, overId: string) => void
   activeSidebarTaskId?: string | null
-  onOpenSidebarTask?: (task: Task, mode: "view" | "edit", isCreating?: boolean) => void
+  onOpenSidebarTask?: (task: Task, mode: "view" | "edit", isCreating?: boolean, selectDescription?: boolean) => void
 }
 
 
@@ -204,6 +205,7 @@ export const TasksTable = memo(function TasksTable({
   onUpdate,
   onArchiveTask,
   onDeleteTask,
+  onDuplicateTask,
   notesMode = false,
   hideColumns,
   storageKey = "velocity:tasks-table:columns",
@@ -292,6 +294,8 @@ export const TasksTable = memo(function TasksTable({
 
   const [convertedTaskFallback, setConvertedTaskFallback] = useState<Task | null>(null)
   const [isCreatingTask, setIsCreatingTask] = useState(false)
+  const [selectDescriptionOnOpen, setSelectDescriptionOnOpen] = useState(false)
+  const skipMenuCloseAutoFocusRef = useRef(false)
 
   const handleShareTask = useCallback(async (t: Task) => {
     await shareTaskLink(t, { isMobile })
@@ -341,22 +345,44 @@ export const TasksTable = memo(function TasksTable({
   }, [onUpdate])
 
   /** Open a task/note, routing to full-screen, sidebar, or popup based on preferences, or if requested explicitly via newTab. */
-  const openObject = useCallback((task: Task, mode: "view" | "edit", newTab = false, creating = false) => {
+  const openObject = useCallback((task: Task, mode: "view" | "edit", newTab = false, creating = false, selectDescription = false) => {
     const isNote = task.type === "note" || notesMode
     if (newTab && tabObjectCtx?.openObjectInNewTab) {
-      tabObjectCtx.openObjectInNewTab(task.id, mode)
+      tabObjectCtx.openObjectInNewTab(
+        task.id,
+        mode,
+        selectDescription ? { selectDescription: true } : undefined,
+      )
     } else if (isNote && openNotesAs === "fullscreen" && tabObjectCtx?.openObjectFullScreen) {
-      tabObjectCtx.openObjectFullScreen(task.id, mode)
+      tabObjectCtx.openObjectFullScreen(
+        task.id,
+        mode,
+        selectDescription ? { selectDescription: true } : undefined,
+      )
     } else if (!isNote && openTasksAs === "fullscreen" && tabObjectCtx?.openObjectFullScreen) {
-      tabObjectCtx.openObjectFullScreen(task.id, mode)
+      tabObjectCtx.openObjectFullScreen(
+        task.id,
+        mode,
+        selectDescription ? { selectDescription: true } : undefined,
+      )
     } else if (!isNote && openTasksAs === "sidebar" && onOpenSidebarTask) {
-      onOpenSidebarTask(task, mode, creating)
+      onOpenSidebarTask(task, mode, creating, selectDescription)
     } else {
       setDetailMode(mode)
+      setSelectDescriptionOnOpen(selectDescription)
+      setIsCreatingTask(creating)
       setActiveTaskId(task.id)
       setConvertedTaskFallback(task)
     }
   }, [openNotesAs, openTasksAs, notesMode, tabObjectCtx, onOpenSidebarTask])
+
+  const handleDuplicateTask = useCallback(async (t: Task) => {
+    if (!onDuplicateTask) return
+    const dup = await onDuplicateTask(t)
+    if (dup) {
+      openObject(dup, "edit", false, false, true)
+    }
+  }, [onDuplicateTask, openObject])
 
   // Auto-focus logic for new tasks
   useEffect(() => {
@@ -473,6 +499,7 @@ export const TasksTable = memo(function TasksTable({
     if (!activeTaskId) {
       setDetailMode("view")
       setIsCreatingTask(false)
+      setSelectDescriptionOnOpen(false)
     }
   }, [activeTaskId])
 
@@ -743,6 +770,7 @@ export const TasksTable = memo(function TasksTable({
                   showDragHandle={sortConfig?.key === "urgency"}
                   onShareTask={handleShareTask}
                   onTogglePublicTask={handleTogglePublicTask}
+                  onDuplicateTask={onDuplicateTask ? handleDuplicateTask : undefined}
                 />
               )
             })}
@@ -1041,7 +1069,16 @@ export const TasksTable = memo(function TasksTable({
                               <MoreVertical className="h-3.5 w-3.5" />
                             </button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44">
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-44"
+                            onCloseAutoFocus={(e) => {
+                              if (skipMenuCloseAutoFocusRef.current) {
+                                skipMenuCloseAutoFocusRef.current = false
+                                e.preventDefault()
+                              }
+                            }}
+                          >
                             {!task.processed && (
                               <DropdownMenuItem 
                                 onClick={(e) => {
@@ -1074,6 +1111,19 @@ export const TasksTable = memo(function TasksTable({
                               <ArrowLeftRight className="mr-2 h-3 w-3" />
                               {task.type === "note" ? "Convert to task" : "Convert to note"}
                             </DropdownMenuItem>
+                            {onDuplicateTask && (
+                              <DropdownMenuItem
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  skipMenuCloseAutoFocusRef.current = true
+                                  void handleDuplicateTask(task)
+                                }}
+                                className="text-xs"
+                              >
+                                <Copy className="mr-2 h-3 w-3" />
+                                Duplicate
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem
                               onClick={(e) => {
                                 e.stopPropagation()
@@ -1162,6 +1212,7 @@ export const TasksTable = memo(function TasksTable({
             handleCloseTask()
             setConvertedTaskFallback(null)
             setIsCreatingTask(false)
+            setSelectDescriptionOnOpen(false)
           }
         }}
         onNavigateProject={(projectId) => {
@@ -1172,6 +1223,7 @@ export const TasksTable = memo(function TasksTable({
           setActiveTaskId(null)
           setConvertedTaskFallback(null)
           setIsCreatingTask(false)
+          setSelectDescriptionOnOpen(false)
           window.dispatchEvent(
             new CustomEvent("navigate-to-project", {
               detail: { projectId },
@@ -1179,6 +1231,8 @@ export const TasksTable = memo(function TasksTable({
           )
         }}
         isCreating={isCreatingTask}
+        selectDescriptionOnOpen={selectDescriptionOnOpen}
+        onDescriptionSelected={() => setSelectDescriptionOnOpen(false)}
         projects={projects}
         persons={persons}
         contexts={contexts}
@@ -1189,6 +1243,7 @@ export const TasksTable = memo(function TasksTable({
           onUpdate?.(t)
         }}
         onDelete={onDeleteTask}
+        onDuplicate={onDuplicateTask ? handleDuplicateTask : undefined}
         inboxMode={inboxMode}
         mode={detailMode}
         onModeChange={setDetailMode}
@@ -1532,6 +1587,7 @@ const MobileTaskRow = memo(function MobileTaskRow({
   onToggleStatus,
   onArchiveTask,
   onDeleteTask,
+  onDuplicateTask,
   onConvert,
   onClick,
   onEditClick,
@@ -1550,6 +1606,7 @@ const MobileTaskRow = memo(function MobileTaskRow({
   onToggleStatus: (id: string) => void
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
+  onDuplicateTask?: (task: Task) => Promise<void> | void
   onConvert?: (task: Task) => void
   onClick: (task: Task) => void
   onEditClick?: (task: Task) => void
@@ -1598,6 +1655,7 @@ const MobileTaskRow = memo(function MobileTaskRow({
   const [menuOpen, setMenuOpen] = useState(false)
   const touchStartY = useRef<number | null>(null)
   const isMenuDragging = useRef(false)
+  const skipMenuCloseAutoFocusRef = useRef(false)
 
   return (
     <div 
@@ -1735,13 +1793,25 @@ const MobileTaskRow = memo(function MobileTaskRow({
               </button>
             </DropdownMenuTrigger>
           </div>
-          <DropdownMenuContent align="end" className="w-64 p-1.5">
+          <DropdownMenuContent
+            align="end"
+            className="w-64 p-1.5"
+            onCloseAutoFocus={(e) => {
+              if (skipMenuCloseAutoFocusRef.current) {
+                skipMenuCloseAutoFocusRef.current = false
+                e.preventDefault()
+              }
+            }}
+          >
             <DropdownMenuLabel className="px-3 py-2 text-sm font-semibold">{notesMode ? "Note Actions" : "Task Actions"}</DropdownMenuLabel>
             <DropdownMenuSeparator />
             
             <DropdownMenuItem 
               className="py-3 px-3 text-[15px] font-medium cursor-pointer"
-              onClick={() => onEditClick?.(task)}
+              onClick={() => {
+                skipMenuCloseAutoFocusRef.current = true
+                onEditClick?.(task)
+              }}
             >
               <Pencil className="mr-3 h-5 w-5 shrink-0 text-muted-foreground" />
               <span>{notesMode ? "Edit Note" : "Edit Task"}</span>
@@ -1793,6 +1863,19 @@ const MobileTaskRow = memo(function MobileTaskRow({
               >
                 <ArrowLeftRight className="mr-3 h-5 w-5 shrink-0 text-muted-foreground" />
                 <span>{notesMode ? "Convert to Task" : "Convert to Note"}</span>
+              </DropdownMenuItem>
+            )}
+
+            {onDuplicateTask && (
+              <DropdownMenuItem
+                className="py-3 px-3 text-[15px] font-medium cursor-pointer"
+                onClick={() => {
+                  skipMenuCloseAutoFocusRef.current = true
+                  void onDuplicateTask(task)
+                }}
+              >
+                <Copy className="mr-3 h-5 w-5 shrink-0 text-muted-foreground" />
+                <span>Duplicate</span>
               </DropdownMenuItem>
             )}
 

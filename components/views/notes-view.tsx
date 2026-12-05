@@ -15,6 +15,7 @@ interface NotesViewProps {
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   initialTagId?: string | null
   fullWidthOnMobile?: boolean
   onCreate?: (input: {

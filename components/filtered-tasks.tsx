@@ -67,6 +67,7 @@ interface FilteredTasksProps {
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => Promise<void> | void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   initialContextId?: string | null
   initialContextIds?: string[]
   initialTagId?: string | null
@@ -117,6 +118,7 @@ export function FilteredTasks({
   onArchiveTask,
   onDeleteTask,
   onDeleteTasks,
+  onDuplicateTask,
   initialContextId,
   initialContextIds,
   initialTagId,
@@ -494,6 +496,7 @@ export function FilteredTasks({
   const [sidebarTaskFallback, setSidebarTaskFallback] = useState<Task | null>(null)
   const [sidebarIsCreating, setSidebarIsCreating] = useState(false)
   const [sidebarDetailMode, setSidebarDetailMode] = useState<"view" | "edit">(inboxMode ? "edit" : "view")
+  const [sidebarSelectDescription, setSidebarSelectDescription] = useState(false)
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null)
   const leftPaneRef = useRef<HTMLDivElement | null>(null)
@@ -563,11 +566,12 @@ export function FilteredTasks({
     }
   }, [sidebarWidth])
 
-  const handleOpenSidebarTask = useCallback((task: Task, mode: "view" | "edit", creating = false) => {
+  const handleOpenSidebarTask = useCallback((task: Task, mode: "view" | "edit", creating = false, selectDescription = false) => {
     setSidebarDetailMode(mode)
     setSidebarTaskId(task.id)
     setSidebarTaskFallback(task)
     setSidebarIsCreating(creating)
+    setSidebarSelectDescription(selectDescription)
   }, [])
 
   const handleAddNewTask = async (overriddenProjectId?: string | null) => {
@@ -1308,6 +1312,7 @@ export function FilteredTasks({
                     onUpdate={onUpdate}
                     onArchiveTask={onArchiveTask}
                     onDeleteTask={onDeleteTask}
+                    onDuplicateTask={onDuplicateTask}
                     hideColumns={hiddenCols}
                     columnState={columnState}
                     emptyTitle={tableEmptyTitle}
@@ -1346,6 +1351,7 @@ export function FilteredTasks({
               onUpdate={onUpdate}
               onArchiveTask={onArchiveTask}
               onDeleteTask={onDeleteTask}
+              onDuplicateTask={onDuplicateTask}
               hideColumns={hiddenCols}
               columnState={columnState}
               emptyTitle={tableEmptyTitle}
@@ -1416,12 +1422,14 @@ export function FilteredTasks({
                   setSidebarTaskId(null)
                   setSidebarTaskFallback(null)
                   setSidebarIsCreating(false)
+                  setSidebarSelectDescription(false)
                 }
               }}
               onNavigateProject={(projId) => {
                 setSidebarTaskId(null)
                 setSidebarTaskFallback(null)
                 setSidebarIsCreating(false)
+                setSidebarSelectDescription(false)
                 window.dispatchEvent(
                   new CustomEvent("navigate-to-project", {
                     detail: { projectId: projId },
@@ -1429,6 +1437,8 @@ export function FilteredTasks({
                 )
               }}
               isCreating={sidebarIsCreating}
+              selectDescriptionOnOpen={sidebarSelectDescription}
+              onDescriptionSelected={() => setSidebarSelectDescription(false)}
               projects={projects}
               persons={persons}
               contexts={contexts}
@@ -1442,8 +1452,19 @@ export function FilteredTasks({
                 setSidebarTaskId(null)
                 setSidebarTaskFallback(null)
                 setSidebarIsCreating(false)
+                setSidebarSelectDescription(false)
                 onDeleteTask?.(id)
               }}
+              onDuplicate={
+                onDuplicateTask
+                  ? async (t) => {
+                      const dup = await onDuplicateTask(t)
+                      if (dup) {
+                        handleOpenSidebarTask(dup, "edit", false, true)
+                      }
+                    }
+                  : undefined
+              }
               inboxMode={inboxMode}
               mode={sidebarDetailMode}
               onModeChange={setSidebarDetailMode}

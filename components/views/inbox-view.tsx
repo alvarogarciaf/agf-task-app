@@ -20,6 +20,7 @@ interface InboxViewProps {
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   onCreate?: (input: {
     description: string
     contextIds: string[]
@@ -42,6 +43,7 @@ export function InboxView({
   onArchiveTask,
   onDeleteTask,
   onDeleteTasks,
+  onDuplicateTask,
   onCreate,
   onAddPerson,
 }: InboxViewProps) {
@@ -194,6 +196,7 @@ export function InboxView({
           onArchiveTask={onArchiveTask}
           onDeleteTask={onDeleteTask}
           onDeleteTasks={onDeleteTasks}
+          onDuplicateTask={onDuplicateTask}
           itemNoun="item"
           emptyTitle="Inbox zero"
           emptyHint="Nothing to triage right now."

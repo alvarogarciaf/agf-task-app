@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from "react"
 import {
+  Copy,
   ExternalLink,
   Globe,
   Link2,
@@ -128,16 +129,19 @@ export function PageSettingsMenu({
   task,
   onTogglePublic,
   togglingPublic,
+  onDuplicate,
   isMobile,
   triggerClassName,
 }: {
   task: Task
   onTogglePublic: (nextPublic: boolean) => Promise<void> | void
   togglingPublic?: boolean
+  onDuplicate?: () => void
   isMobile?: boolean
   triggerClassName?: string
 }) {
   const isPublic = !!task.is_public
+  const skipCloseAutoFocusRef = useRef(false)
 
   return (
     <DropdownMenu>
@@ -154,7 +158,16 @@ export function PageSettingsMenu({
           <MoreVertical className="h-4 w-4" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="z-[60] w-64 p-1.5">
+      <DropdownMenuContent
+        align="end"
+        className="z-[60] w-64 p-1.5"
+        onCloseAutoFocus={(e) => {
+          if (skipCloseAutoFocusRef.current) {
+            skipCloseAutoFocusRef.current = false
+            e.preventDefault()
+          }
+        }}
+      >
         <DropdownMenuLabel className="px-2 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Page settings
         </DropdownMenuLabel>
@@ -212,6 +225,21 @@ export function PageSettingsMenu({
             >
               <ExternalLink className="mr-2 h-4 w-4" />
               <span>Open public page</span>
+            </DropdownMenuItem>
+          </>
+        )}
+
+        {onDuplicate && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onClick={() => {
+                skipCloseAutoFocusRef.current = true
+                onDuplicate()
+              }}
+            >
+              <Copy className="mr-2 h-4 w-4" />
+              <span>Duplicate</span>
             </DropdownMenuItem>
           </>
         )}

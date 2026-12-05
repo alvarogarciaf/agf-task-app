@@ -48,6 +48,7 @@ import {
   syncPublicPageSetting,
   unpublishPublicPageQuietly,
 } from "@/lib/public-pages-client"
+import { buildDuplicatedTask } from "@/lib/duplicate-task"
 
 const CACHE_PREFIX = "tasker_cache_"
 function getCachedData<T>(key: string, defaultVal: T): T {
@@ -599,6 +600,33 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
     })
   }, [db, handleDeleteTask, handleUndo])
 
+  const handleDuplicateTask = useCallback(async (sourceTask: Task): Promise<Task | null> => {
+    if (!db) return null
+    if (sourceTask.type !== "note") {
+      const activeTaskCount = inboxTasks.length + activeTasks.length
+      if (!isPro && activeTaskCount >= 50) {
+        setPaywallFeature("Unlimited Tasks")
+        setPaywallOpen(true)
+        return null
+      }
+    }
+
+    const byOrder = [...urgencies].sort((a, b) => a.order - b.order)
+    const defaultUrgency = byOrder[0]?.id ?? "u_low"
+    const duplicated = buildDuplicatedTask(sourceTask, defaultUrgency)
+
+    await db.tasks.insert(duplicated)
+    undoStackRef.current.push({
+      label: duplicated.type === "note" ? "Undo duplicate note" : "Undo duplicate task",
+      reverse: async () => {
+        const d = await db.tasks.findOne(duplicated.id).exec()
+        if (d) await d.remove()
+      },
+    })
+    toast.success(duplicated.type === "note" ? "Note duplicated" : "Task duplicated")
+    return duplicated
+  }, [db, isPro, inboxTasks.length, activeTasks.length, urgencies])
+
   const handleDeleteAllTasks = async () => {
     const all = await db.tasks.find().exec()
     await Promise.all(all.map((doc) => doc.remove()))
@@ -1046,9 +1074,18 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
   }, [])
 
   const openObjectFullScreenOnTab = useCallback(
-    (tabId: string, taskId: string, objectMode: "view" | "edit" = "edit") => {
+    (
+      tabId: string,
+      taskId: string,
+      objectMode: "view" | "edit" = "edit",
+      options?: { selectDescription?: boolean },
+    ) => {
       setActiveTabId(tabId)
-      updateTabUi(tabId, { objectId: taskId, objectMode })
+      updateTabUi(tabId, {
+        objectId: taskId,
+        objectMode,
+        objectSelectDescription: options?.selectDescription ? true : undefined,
+      })
       if (typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search)
         params.set("objectId", taskId)
@@ -1223,6 +1260,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
               ...t.ui,
               initialProjectId: project,
               objectId,
+              objectSelectDescription: undefined,
             },
           }
         })
@@ -1718,6 +1756,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
     onArchiveTask: handleArchiveTask,
     onDeleteTask: handleDeleteTask,
     onDeleteTasks: handleDeleteTasks,
+    onDuplicateTask: handleDuplicateTask,
     onAddProject: handleAddProject,
     onUpdateProject: handleUpdateProject,
     onDeleteProject: handleDeleteProject,
@@ -1837,6 +1876,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
   )
 
   const [directOpenTask, setDirectOpenTask] = useState<Task | null>(null)
+  const [directOpenSelectDescription, setDirectOpenSelectDescription] = useState(false)
   const pendingOpenObjectIdRef = useRef<string | null>(null)
   const isNavigatingProjectDirectRef = useRef(false)
 
@@ -2298,6 +2338,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
           urgencies={urgencies}
           onUpdateTask={handleUpdateTask}
           onDeleteTask={handleDeleteTask}
+          onDuplicateTask={handleDuplicateTask}
           desktopTabs={!isMobile}
           onBack={handleDesktopBack}
           onForward={handleDesktopForward}
@@ -2522,12 +2563,16 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
                   >
                     <TabObjectProvider
                       value={{
-                        openObjectFullScreen: (taskId, objectMode) => {
-                          openObjectFullScreenOnTab(tab.id, taskId, objectMode)
+                        openObjectFullScreen: (taskId, objectMode, options) => {
+                          openObjectFullScreenOnTab(tab.id, taskId, objectMode, options)
                         },
-                        openObjectInNewTab: (taskId, objectMode) => {
+                        openObjectInNewTab: (taskId, objectMode, options) => {
                           const newTab = createTabFromRoute(tab.route)
-                          newTab.ui = { objectId: taskId, objectMode }
+                          newTab.ui = {
+                            objectId: taskId,
+                            objectMode,
+                            objectSelectDescription: options?.selectDescription ? true : undefined,
+                          }
                           setTabs((prev) => [...prev, newTab])
                           setActiveTabId(newTab.id)
                         },
@@ -2538,6 +2583,10 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
                           task={findObjectById(tab.ui.objectId)}
                           objectId={tab.ui.objectId}
                           previousLabel={routeLabel(tab.route, findObjectById(tab.ui.objectId))}
+                          selectDescriptionOnOpen={!!tab.ui.objectSelectDescription}
+                          onDescriptionSelected={() => {
+                            updateTabUi(tab.id, { objectSelectDescription: undefined })
+                          }}
                           onBack={() => {
                             if (typeof window !== "undefined" && typeof window.history.state?.idx === "number" && window.history.state.idx > 0) {
                               window.history.back()
@@ -2545,6 +2594,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
                               updateTabUi(tab.id, {
                                 objectId: undefined,
                                 objectMode: undefined,
+                                objectSelectDescription: undefined,
                               })
                               if (typeof window !== "undefined") {
                                 const params = new URLSearchParams(window.location.search)
@@ -2567,6 +2617,14 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
                           urgencies={urgencies}
                           onUpdate={handleUpdateTask}
                           onDeleteTask={handleDeleteTask}
+                          onDuplicate={async (t) => {
+                            const dup = await handleDuplicateTask(t)
+                            if (dup) {
+                              openObjectFullScreenOnTab(tab.id, dup.id, "edit", {
+                                selectDescription: true,
+                              })
+                            }
+                          }}
                         />
                       )}
                       <div
@@ -2665,6 +2723,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
           open={directOpenTask !== null}
           onOpenChange={(open) => {
             if (!open) {
+              setDirectOpenSelectDescription(false)
               if (isNavigatingProjectDirectRef.current) {
                 isNavigatingProjectDirectRef.current = false
                 setDirectOpenTask(null)
@@ -2689,6 +2748,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
           }}
           onNavigateProject={(projectId) => {
             isNavigatingProjectDirectRef.current = true
+            setDirectOpenSelectDescription(false)
             setDirectOpenTask(null)
             window.dispatchEvent(
               new CustomEvent("navigate-to-project", {
@@ -2707,8 +2767,18 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
           }}
           onDelete={(id) => {
             handleDeleteTask(id)
+            setDirectOpenSelectDescription(false)
             setDirectOpenTask(null)
           }}
+          onDuplicate={async (t) => {
+            const dup = await handleDuplicateTask(t)
+            if (dup) {
+              setDirectOpenSelectDescription(true)
+              setDirectOpenTask(dup)
+            }
+          }}
+          selectDescriptionOnOpen={directOpenSelectDescription}
+          onDescriptionSelected={() => setDirectOpenSelectDescription(false)}
           mode="edit"
         />
       )}

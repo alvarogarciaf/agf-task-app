@@ -162,6 +162,7 @@ interface ProjectsViewProps {
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   onCreate?: (input: {
     description: string
     contextIds: string[]
@@ -281,6 +282,7 @@ export function ProjectsView({
   onArchiveTask,
   onDeleteTask,
   onDeleteTasks,
+  onDuplicateTask,
   onCreate,
   onCreateNote,
   onAddProject,
@@ -866,6 +868,7 @@ export function ProjectsView({
               onArchiveTask={onArchiveTask}
               onDeleteTask={onDeleteTask}
               onDeleteTasks={onDeleteTasks}
+              onDuplicateTask={onDuplicateTask}
               urgencies={urgencies}
               onCreate={onCreate}
               onCreateNote={onCreateNote}
@@ -1426,6 +1429,7 @@ export function ProjectsView({
                       onArchiveTask={onArchiveTask}
                       onDeleteTask={onDeleteTask}
                       onDeleteTasks={onDeleteTasks}
+                      onDuplicateTask={onDuplicateTask}
                       onCreate={onCreate}
                       onCreateNote={onCreateNote}
                       onUpdateProject={onUpdateProject}
@@ -1730,6 +1734,7 @@ function ProjectDetail({
   onArchiveTask,
   onDeleteTask,
   onDeleteTasks,
+  onDuplicateTask,
   urgencies,
   onUpdateProject,
   onDeleteProject,
@@ -1754,6 +1759,7 @@ function ProjectDetail({
   onArchiveTask?: (id: string) => void
   onDeleteTask?: (id: string) => void
   onDeleteTasks?: (ids: string[]) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   onCreate?: (input: {
     description: string
     contextIds: string[]
@@ -1865,6 +1871,7 @@ function ProjectDetail({
             onArchiveTask={onArchiveTask}
             onDeleteTask={onDeleteTask}
             onDeleteTasks={onDeleteTasks}
+            onDuplicateTask={onDuplicateTask}
             storageKey={`velocity:project-${project.id}:columns`}
             hideFilters={["project"]}
             emptyTitle={`No tasks for ${project.name}`}
@@ -1896,6 +1903,7 @@ function ProjectDetail({
             onArchiveTask={onArchiveTask}
             onDeleteTask={onDeleteTask}
             onDeleteTasks={onDeleteTasks}
+            onDuplicateTask={onDuplicateTask}
             hideFilters={["project"]}
             storageKey={`velocity:project-${project.id}:notes-columns`}
             initialSortKey="order"

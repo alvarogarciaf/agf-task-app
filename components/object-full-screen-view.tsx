@@ -49,6 +49,9 @@ interface ObjectFullScreenViewProps {
   urgencies: UrgencyLevel[]
   onUpdate: (task: Task) => void
   onDeleteTask?: (id: string) => void
+  onDuplicate?: (task: Task) => Promise<void> | void
+  selectDescriptionOnOpen?: boolean
+  onDescriptionSelected?: () => void
 }
 
 export function ObjectFullScreenView({
@@ -63,6 +66,9 @@ export function ObjectFullScreenView({
   urgencies,
   onUpdate,
   onDeleteTask,
+  onDuplicate,
+  selectDescriptionOnOpen = false,
+  onDescriptionSelected,
 }: ObjectFullScreenViewProps) {
   const db = useDatabase()
   const [dbTask, setDbTask] = useState<Task | null>(null)
@@ -72,6 +78,7 @@ export function ObjectFullScreenView({
       setDbTask(null)
       return
     }
+    setDbTask(null)
     const id = objectId
     if (!id || !db) return
 
@@ -95,15 +102,20 @@ export function ObjectFullScreenView({
 
   const effectiveTask = task ?? dbTask
 
-  // If the object disappears (deleted elsewhere), return to the previous screen.
-  const hasLoadedTaskRef = useRef(false)
+  // If the current object disappears (deleted elsewhere), return to the previous screen.
+  const targetObjectId = objectId ?? task?.id ?? null
+  const loadedObjectIdRef = useRef<string | null>(null)
   useEffect(() => {
-    if (effectiveTask) {
-      hasLoadedTaskRef.current = true
-    } else if (hasLoadedTaskRef.current) {
+    if (effectiveTask && effectiveTask.id === targetObjectId) {
+      loadedObjectIdRef.current = targetObjectId
+    } else if (
+      !effectiveTask &&
+      loadedObjectIdRef.current &&
+      loadedObjectIdRef.current === targetObjectId
+    ) {
       onBack()
     }
-  }, [effectiveTask, onBack])
+  }, [effectiveTask, targetObjectId, onBack])
 
   const {
     draft,
@@ -177,6 +189,44 @@ export function ObjectFullScreenView({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [undo, redo, canUndo, canRedo])
 
+  const descriptionRef = useRef<HTMLTextAreaElement>(null)
+  const detailsRef = useRef<HTMLDivElement>(null)
+  const onDescriptionSelectedRef = useRef(onDescriptionSelected)
+  onDescriptionSelectedRef.current = onDescriptionSelected
+
+  const focusAndSelectDescription = () => {
+    const el = descriptionRef.current
+    if (!el) return
+    el.focus()
+    el.select()
+    el.setSelectionRange(0, el.value.length)
+  }
+
+  useEffect(() => {
+    if (!draft) return
+    if (effectiveTask && draft.id !== effectiveTask.id) return
+
+    if (selectDescriptionOnOpen) {
+      const timer = setTimeout(() => {
+        focusAndSelectDescription()
+        onDescriptionSelectedRef.current?.()
+      }, 80)
+      return () => clearTimeout(timer)
+    }
+
+    if (draft.description === "New note" || draft.description === "New task") {
+      setDraft((prev) => (prev ? { ...prev, description: "" } : prev))
+    }
+    const timer = setTimeout(() => {
+      if (descriptionRef.current) {
+        descriptionRef.current.focus()
+        const len = descriptionRef.current.value.length
+        descriptionRef.current.setSelectionRange(len, len)
+      }
+    }, 50)
+    return () => clearTimeout(timer)
+  }, [draft?.id, effectiveTask?.id, selectDescriptionOnOpen])
+
   if (!draft) {
     return (
       <div className="flex h-full min-h-0 flex-col items-center justify-center p-6 text-center">
@@ -204,9 +254,6 @@ export function ObjectFullScreenView({
     : null
   const isProjectShared = !!(selectedProject && selectedProject.linked_person_id)
 
-  const descriptionRef = useRef<HTMLTextAreaElement>(null)
-  const detailsRef = useRef<HTMLDivElement>(null)
-
   const handleExit = () => {
     if (dirty && (draft?.description || "").trim()) {
       save()
@@ -219,20 +266,6 @@ export function ObjectFullScreenView({
     if (!draft?.id) return
     await shareTaskLink(draft)
   }
-
-  useEffect(() => {
-    if (draft?.description === "New note" || draft?.description === "New task") {
-      setDraft((prev) => (prev ? { ...prev, description: "" } : prev))
-    }
-    const timer = setTimeout(() => {
-      if (descriptionRef.current) {
-        descriptionRef.current.focus()
-        const len = descriptionRef.current.value.length
-        descriptionRef.current.setSelectionRange(len, len)
-      }
-    }, 50)
-    return () => clearTimeout(timer)
-  }, [effectiveTask?.id])
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -357,6 +390,14 @@ export function ObjectFullScreenView({
             task={draft}
             onTogglePublic={togglePublic}
             togglingPublic={togglingPublic}
+            onDuplicate={
+              onDuplicate
+                ? () => {
+                    if (dirty) saveWithoutClose()
+                    void onDuplicate(draft)
+                  }
+                : undefined
+            }
             triggerClassName="rounded-md border border-border bg-background p-1.5 text-muted-foreground hover:text-foreground"
           />
           {onDeleteTask && (

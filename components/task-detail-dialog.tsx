@@ -60,6 +60,7 @@ interface TaskDetailDialogProps {
   urgencies: UrgencyLevel[]
   onUpdate: (task: Task) => void
   onDelete?: (id: string) => void
+  onDuplicate?: (task: Task) => Promise<void> | void
   inboxMode?: boolean
   mode?: "view" | "edit"
   onModeChange?: (mode: "view" | "edit") => void
@@ -67,6 +68,8 @@ interface TaskDetailDialogProps {
   /** Desktop: expand into the active tab's full-screen editor (e.g. from search modal). */
   onExpandFullScreen?: (taskId: string, mode: "view" | "edit") => void
   isCreating?: boolean
+  selectDescriptionOnOpen?: boolean
+  onDescriptionSelected?: () => void
   onNavigateProject?: (projectId: string) => void
   variant?: "dialog" | "sidebar"
 }
@@ -82,12 +85,15 @@ export function TaskDetailDialog({
   urgencies,
   onUpdate,
   onDelete,
+  onDuplicate,
   inboxMode,
   mode = "view",
   onModeChange,
   portalContainer,
   onExpandFullScreen,
   isCreating = false,
+  selectDescriptionOnOpen = false,
+  onDescriptionSelected,
   onNavigateProject: onNavigateProjectProp,
   variant = "dialog",
 }: TaskDetailDialogProps) {
@@ -239,8 +245,26 @@ export function TaskDetailDialog({
 
   const descriptionRef = useRef<HTMLTextAreaElement>(null)
   const detailsRef = useRef<HTMLDivElement>(null)
+  const onDescriptionSelectedRef = useRef(onDescriptionSelected)
+  onDescriptionSelectedRef.current = onDescriptionSelected
+
+  const focusAndSelectDescription = () => {
+    const el = descriptionRef.current
+    if (!el) return
+    el.focus()
+    el.select()
+    el.setSelectionRange(0, el.value.length)
+  }
 
   useEffect(() => {
+    if (open && selectDescriptionOnOpen && draft && (!task || draft.id === task.id)) {
+      const timer = setTimeout(() => {
+        focusAndSelectDescription()
+        onDescriptionSelectedRef.current?.()
+      }, 80)
+      return () => clearTimeout(timer)
+    }
+
     if (open && (isActuallyCreating || draft?.description === "New task" || draft?.description === "New note")) {
       if (draft?.description === "New task" || draft?.description === "New note") {
         setDraft((prev) => (prev ? { ...prev, description: "" } : prev))
@@ -254,7 +278,7 @@ export function TaskDetailDialog({
       }, 50)
       return () => clearTimeout(timer)
     }
-  }, [open, isActuallyCreating, task?.id])
+  }, [open, selectDescriptionOnOpen, isActuallyCreating, task?.id, draft?.id])
 
   // Press E in view mode to jump into edit (e.g. after opening from search).
   useEffect(() => {
@@ -468,6 +492,14 @@ export function TaskDetailDialog({
                 task={draft}
                 onTogglePublic={togglePublic}
                 togglingPublic={togglingPublic}
+                onDuplicate={
+                  onDuplicate
+                    ? () => {
+                        if (dirty) saveWithoutClose()
+                        void onDuplicate(draft)
+                      }
+                    : undefined
+                }
                 isMobile={isMobile}
               />
             </>
@@ -694,6 +726,13 @@ export function TaskDetailDialog({
     >
       <DialogContent
         onOpenAutoFocus={(e) => {
+          if (selectDescriptionOnOpen) {
+            e.preventDefault()
+            setTimeout(() => {
+              focusAndSelectDescription()
+            }, 80)
+            return
+          }
           if (isActuallyCreating || draft?.description === "New task" || draft?.description === "New note") {
             e.preventDefault()
             if (draft?.description === "New task" || draft?.description === "New note") {

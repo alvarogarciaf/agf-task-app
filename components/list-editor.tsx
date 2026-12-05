@@ -22,18 +22,17 @@ import {
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
+  ArrowUpRight,
   GripVertical,
   Plus,
   Circle,
   MoreVertical,
   Trash2,
-  Pencil,
   RotateCcw,
   Columns3,
   Settings2,
   Check,
   Tag,
-  ChevronsUpDown,
   List,
   LayoutGrid,
   Table2,
@@ -49,8 +48,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command"
 import { IconPicker } from "@/components/icon-picker"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { useDatabase } from "@/components/db-provider"
@@ -70,16 +67,17 @@ import {
 } from "@/lib/list-field-utils"
 import {
   AddFieldDialog,
-  DateFieldInput,
-  FieldTypeIcon,
   FieldsManagerModal,
-  ImageFieldInput,
   ImageLightboxDialog,
   ImageThumbnail,
 } from "@/components/list-field-inputs"
+import {
+  ListItemDetailDialog,
+  type ListItemSavePayload,
+} from "@/components/list-item-detail-dialog"
 import { ListCardsView } from "@/components/list-cards-view"
 import { ListTableView } from "@/components/list-table-view"
-import type { LinkFieldPreview, ListItem, ListCategory, ListField } from "@/lib/types"
+import type { ListItem, ListCategory, ListField } from "@/lib/types"
 
 const MAX_ITEMS = 200
 
@@ -146,8 +144,9 @@ function SortableListRow({
     <div
       ref={setNodeRef}
       style={style}
+      onClick={onEdit}
       className={cn(
-        "group flex items-start gap-2 rounded-lg border bg-card p-2 transition-colors",
+        "group flex cursor-pointer items-start gap-2 rounded-lg border bg-card p-2 transition-colors hover:border-primary/40",
         isDone ? "border-muted/50 bg-muted/20" : "border-border shadow-sm",
         menuOpen && "border-primary/50 shadow-md",
       )}
@@ -155,6 +154,7 @@ function SortableListRow({
       <div
         {...attributes}
         {...listeners}
+        onClick={(e) => e.stopPropagation()}
         className="mt-0.5 flex cursor-grab items-center justify-center text-muted-foreground opacity-30 hover:opacity-100 active:cursor-grabbing"
       >
         <GripVertical className="h-4 w-4" />
@@ -162,7 +162,10 @@ function SortableListRow({
 
       <button
         type="button"
-        onClick={() => onToggleStatus(item.id)}
+        onClick={(e) => {
+          e.stopPropagation()
+          onToggleStatus(item.id)
+        }}
         className={cn(
           "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
           isDone
@@ -176,10 +179,9 @@ function SortableListRow({
       <div className="flex min-w-0 flex-1 flex-col">
         <span
           className={cn(
-            "truncate text-sm font-medium leading-tight cursor-pointer hover:text-primary transition-colors",
+            "truncate text-sm font-medium leading-tight transition-colors group-hover:text-primary",
             isDone ? "text-muted-foreground line-through" : "text-foreground",
           )}
-          onClick={onEdit}
         >
           {item.description}
         </span>
@@ -305,6 +307,19 @@ function SortableListRow({
         </div>
       )}
 
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation()
+          onEdit()
+        }}
+        className="hidden md:group-hover:inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/5 hover:bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary transition-colors shrink-0 cursor-pointer"
+        title="Open item"
+      >
+        <ArrowUpRight className="h-3.5 w-3.5" />
+        <span>Open</span>
+      </button>
+
       <div onClick={(e) => e.stopPropagation()}>
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
@@ -320,8 +335,8 @@ function SortableListRow({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-36">
             <DropdownMenuItem onClick={onEdit}>
-              <Pencil className="mr-2 h-4 w-4 text-muted-foreground" />
-              Edit
+              <ArrowUpRight className="mr-2 h-4 w-4 text-muted-foreground" />
+              Open
             </DropdownMenuItem>
             {isDone ? (
               <DropdownMenuItem onClick={() => onToggleStatus(item.id)}>
@@ -343,477 +358,6 @@ function SortableListRow({
         </DropdownMenu>
       </div>
     </div>
-  )
-}
-
-
-// ─── ItemModal ──────────────────────────────────────────────────────────────
-
-function ItemModal({
-  open,
-  onOpenChange,
-  initialDescription = "",
-  initialDetails = "",
-  initialCategory = null,
-  initialCustomFields = null,
-  initialLinkPreviews = null,
-  onSave,
-  categories,
-  fields = [],
-  isEdit = false,
-  items = [],
-  onPreviewImage,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  initialDescription?: string
-  initialDetails?: string | null
-  initialCategory?: string | null
-  initialCustomFields?: Record<string, string | number | null> | null
-  initialLinkPreviews?: Record<string, LinkFieldPreview | null> | null
-  onSave: (
-    description: string,
-    categoryId: string | null,
-    details: string | null,
-    newCategoryName?: string | null,
-    existingItemId?: string,
-    customFields?: Record<string, string | number | null> | null,
-  ) => void
-  categories: ListCategory[]
-  fields?: ListField[]
-  isEdit?: boolean
-  items?: ListItem[]
-  onPreviewImage?: (url: string, title?: string) => void
-}) {
-  const [desc, setDesc] = useState(initialDescription)
-  const [details, setDetails] = useState(initialDetails || "")
-  const [selectedCatId, setSelectedCatId] = useState<string | null>(null)
-  const [newCatName, setNewCatName] = useState<string>("")
-  const [catOpen, setCatOpen] = useState(false)
-  const [catInput, setCatInput] = useState("")
-  const [existingItemId, setExistingItemId] = useState<string | undefined>(undefined)
-  const [showSuggestions, setShowSuggestions] = useState(false)
-  const [customFields, setCustomFields] = useState<Record<string, string | number | null>>({})
-
-  useEffect(() => {
-    if (open) {
-      setDesc(initialDescription)
-      setDetails(initialDetails || "")
-      setExistingItemId(undefined)
-      setShowSuggestions(false)
-      setCustomFields(initialCustomFields ? { ...initialCustomFields } : {})
-      if (initialCategory) {
-        const found = categories.find((c) => c.id === initialCategory || c.name === initialCategory)
-        if (found) {
-          setSelectedCatId(found.id)
-          setNewCatName("")
-        } else {
-          setSelectedCatId(null)
-          setNewCatName(initialCategory)
-        }
-      } else {
-        setSelectedCatId(null)
-        setNewCatName("")
-      }
-      setCatInput("")
-    }
-  }, [open, initialDescription, initialDetails, initialCategory, initialCustomFields, categories])
-
-  const handleSave = () => {
-    if (!desc.trim()) return
-    const sanitizedMap: Record<string, string | number | null> = {}
-    for (const field of fields) {
-      const val = sanitizeCustomFieldValue(field.type, customFields[field.id])
-      if (val !== null) {
-        sanitizedMap[field.id] = val
-      }
-    }
-    const finalCustomFields = cleanCustomFields(sanitizedMap)
-    onSave(
-      desc.trim(),
-      selectedCatId,
-      details.trim() || null,
-      newCatName.trim() || null,
-      existingItemId,
-      finalCustomFields,
-    )
-    onOpenChange(false)
-  }
-
-  const selectedCat = categories.find((c) => c.id === selectedCatId) || (newCatName ? { id: "temp", name: newCatName, color: undefined, icon: undefined } : null)
-
-  const closedMatches = useMemo(() => {
-    if (isEdit || !desc.trim()) return []
-    const lower = desc.toLowerCase()
-    return items.filter(i => i.status === "Done" && i.description.toLowerCase().includes(lower))
-  }, [items, desc, isEdit])
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg max-h-[90dvh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{isEdit ? "Edit Item" : "Add Item"}</DialogTitle>
-        </DialogHeader>
-        <div className="grid gap-4 py-4">
-          <div className="grid gap-2 relative">
-            <label className="text-sm font-medium">Item name</label>
-            <input
-              type="text"
-              autoFocus
-              value={desc}
-              onFocus={() => setShowSuggestions(true)}
-              onBlur={() => setTimeout(() => setShowSuggestions(false), 200)}
-              onChange={(e) => {
-                setDesc(e.target.value)
-                setExistingItemId(undefined) // clear selection if typed manually
-                setShowSuggestions(true)
-              }}
-              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              placeholder="What needs to be done?"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault()
-                  handleSave()
-                }
-              }}
-            />
-            {showSuggestions && closedMatches.length > 0 && (
-              <div className="absolute top-[100%] left-0 w-full z-50 mt-1 rounded-md border bg-popover text-popover-foreground shadow-md outline-none animate-in fade-in-0 zoom-in-95 max-h-48 overflow-y-auto overflow-x-hidden">
-                {closedMatches.map(item => {
-                   const selectClosedItem = () => {
-                     setDesc(item.description)
-                     setDetails(item.details || "")
-                     setCustomFields(item.custom_fields ? { ...item.custom_fields } : {})
-                     if (item.category_id) {
-                       setSelectedCatId(item.category_id)
-                       setNewCatName("")
-                     } else if (item.category) {
-                       setSelectedCatId(null)
-                       setNewCatName(item.category)
-                     } else {
-                       setSelectedCatId(null)
-                       setNewCatName("")
-                     }
-                     setExistingItemId(item.id)
-                     setShowSuggestions(false)
-                   }
-                   return (
-                     <button
-                       key={item.id}
-                       type="button"
-                       className="w-full flex flex-col text-left px-3 py-2 text-sm hover:bg-muted cursor-pointer"
-                       onPointerDown={(e) => {
-                         // Prevent the input from blurring and select immediately on primary pointer/mouse/tap down
-                         if (e.pointerType !== "touch" && e.button === 0) {
-                           e.preventDefault()
-                           selectClosedItem()
-                         }
-                       }}
-                       onMouseDown={(e) => {
-                         e.preventDefault()
-                       }}
-                       onClick={selectClosedItem}
-                     >
-                       <span className="font-medium truncate block">{item.description}</span>
-                       {item.category && (
-                         <span className="text-xs text-muted-foreground truncate block mt-0.5">Category: {item.category}</span>
-                       )}
-                     </button>
-                   )
-                })}
-              </div>
-            )}
-          </div>
-          <div className="grid gap-2">
-            <label className="text-sm font-medium">Description (optional)</label>
-            <textarea
-              value={details}
-              onChange={(e) => setDetails(e.target.value)}
-              className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              placeholder="Add more details..."
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault()
-                  handleSave()
-                }
-              }}
-            />
-          </div>
-          <div className="grid gap-2">
-            <label className="text-sm font-medium">Category</label>
-            <div className="relative">
-              <Popover open={catOpen} onOpenChange={setCatOpen}>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    role="combobox"
-                    aria-expanded={catOpen}
-                    className="flex h-9 w-full items-center justify-between rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    {(() => {
-                      if (!selectedCat) return <span className="text-muted-foreground">Select or create category...</span>
-                      const SelectedIcon = selectedCat.icon ? ICON_OPTIONS.find((o) => o.name === selectedCat.icon)?.icon : Tag
-                      const IconComp = SelectedIcon || Tag
-                      return (
-                        <div className="flex items-center gap-2">
-                          <div 
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border"
-                            style={{
-                              color: selectedCat.color || "var(--muted-foreground)",
-                              borderColor: selectedCat.color || "var(--border)",
-                              backgroundColor: selectedCat.color ? `color-mix(in oklch, ${selectedCat.color} 10%, transparent)` : "var(--muted)"
-                            }}
-                          >
-                            <IconComp className="h-3 w-3" />
-                          </div>
-                          {selectedCat.name}
-                        </div>
-                      )
-                    })()}
-                    <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
-                  <Command>
-                    <CommandInput 
-                      placeholder="Search or create..." 
-                      value={catInput} 
-                      onValueChange={setCatInput} 
-                    />
-                    <CommandList>
-                      <CommandEmpty>
-                        <button 
-                          type="button" 
-                          onClick={() => {
-                            setSelectedCatId(null)
-                            setNewCatName(catInput.trim())
-                            setCatOpen(false)
-                          }}
-                          className="w-full text-left px-2 py-1.5 text-sm hover:bg-muted flex items-center gap-2"
-                        >
-                          <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-                          Create &ldquo;{catInput.trim()}&rdquo;
-                        </button>
-                      </CommandEmpty>
-                      <CommandGroup>
-                        <CommandItem
-                          value="__none__"
-                          onSelect={() => {
-                            setSelectedCatId(null)
-                            setNewCatName("")
-                            setCatOpen(false)
-                          }}
-                          className="flex items-center gap-2 text-muted-foreground"
-                        >
-                          <Circle className="h-3 w-3 opacity-40" />
-                          None (No Category)
-                          <Check className={cn("ml-auto h-4 w-4", !selectedCatId && !newCatName ? "opacity-100" : "opacity-0")} />
-                        </CommandItem>
-                        {categories.map((c) => {
-                          const CatIcon = c.icon ? ICON_OPTIONS.find((o) => o.name === c.icon)?.icon : undefined
-                          const IconComp = CatIcon || Tag
-                          return (
-                            <CommandItem
-                              key={c.id}
-                              value={c.name}
-                              onSelect={() => {
-                                setSelectedCatId(c.id)
-                                setNewCatName("")
-                                setCatOpen(false)
-                              }}
-                              className="flex items-center gap-2"
-                            >
-                              <div 
-                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border"
-                                style={{
-                                  color: c.color || "var(--muted-foreground)",
-                                  borderColor: c.color || "var(--border)",
-                                  backgroundColor: c.color ? `color-mix(in oklch, ${c.color} 10%, transparent)` : "var(--muted)"
-                                }}
-                              >
-                                <IconComp className="h-3 w-3" />
-                              </div>
-                              {c.name}
-                              <Check className={cn("ml-auto h-4 w-4", selectedCatId === c.id ? "opacity-100" : "opacity-0")} />
-                            </CommandItem>
-                          )
-                        })}
-                        {catInput.trim() && !categories.some((c) => c.name.toLowerCase() === catInput.trim().toLowerCase()) && (
-                          <CommandItem
-                            value={catInput.trim()}
-                            onSelect={() => {
-                              setSelectedCatId(null)
-                              setNewCatName(catInput.trim())
-                              setCatOpen(false)
-                            }}
-                          >
-                            <Plus className="mr-2 h-4 w-4 text-muted-foreground" />
-                            Create &ldquo;{catInput.trim()}&rdquo;
-                          </CommandItem>
-                        )}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
-            </div>
-          </div>
-
-          {fields.length > 0 && (
-            <div className="border-t border-border pt-4 grid gap-3">
-              {fields.map((field) => {
-                const rawVal = customFields[field.id]
-                const strVal = rawVal !== null && rawVal !== undefined ? String(rawVal) : ""
-                const safeHref = field.type === "link" ? getSafeHref(strVal) : null
-
-                return (
-                  <div key={field.id} className="grid gap-1.5">
-                    <label className="flex items-center gap-1.5 text-sm font-medium">
-                      <FieldTypeIcon type={field.type} className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>{field.name}</span>
-                    </label>
-
-                    {field.type === "text" && (
-                      <input
-                        type="text"
-                        value={strVal}
-                        onChange={(e) =>
-                          setCustomFields((prev) => ({ ...prev, [field.id]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault()
-                            handleSave()
-                          }
-                        }}
-                        placeholder={`Enter ${field.name}...`}
-                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                      />
-                    )}
-
-                    {field.type === "number" && (
-                      <input
-                        type="number"
-                        step="any"
-                        inputMode="decimal"
-                        value={strVal}
-                        onChange={(e) =>
-                          setCustomFields((prev) => ({ ...prev, [field.id]: e.target.value }))
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault()
-                            handleSave()
-                          }
-                        }}
-                        placeholder="0"
-                        className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 font-mono text-sm tabular-nums shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                      />
-                    )}
-
-                    {field.type === "link" && (() => {
-                      const savedPreview = initialLinkPreviews?.[field.id]
-                      const previewMatches =
-                        !!savedPreview &&
-                        !!safeHref &&
-                        getSafeHref(savedPreview.url) === safeHref &&
-                        !!(savedPreview.title || savedPreview.imageUrl)
-
-                      return (
-                        <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="url"
-                              value={strVal}
-                              onChange={(e) =>
-                                setCustomFields((prev) => ({ ...prev, [field.id]: e.target.value }))
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault()
-                                  handleSave()
-                                }
-                              }}
-                              placeholder="https://example.com"
-                              className="flex h-9 min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                            />
-                            {safeHref && (
-                              <a
-                                href={safeHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                                title="Open link"
-                              >
-                                <ExternalLink className="h-4 w-4" />
-                              </a>
-                            )}
-                          </div>
-                          {previewMatches && savedPreview && (
-                            <div className="flex items-center gap-2.5 rounded-md border border-border/70 bg-muted/30 px-2.5 py-1.5">
-                              {savedPreview.imageUrl && (
-                                <ImageThumbnail
-                                  src={savedPreview.imageUrl}
-                                  alt={savedPreview.title || field.name}
-                                  onClick={() =>
-                                    onPreviewImage?.(
-                                      savedPreview.imageUrl!,
-                                      savedPreview.title || field.name,
-                                    )
-                                  }
-                                  className="h-9 w-9 shrink-0 cursor-zoom-in"
-                                />
-                              )}
-                              <div className="min-w-0 flex-1">
-                                {savedPreview.title && (
-                                  <p className="truncate text-xs font-medium text-foreground">
-                                    {savedPreview.title}
-                                  </p>
-                                )}
-                                {savedPreview.domain && (
-                                  <p className="truncate text-[11px] text-muted-foreground">
-                                    {savedPreview.domain}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )
-                    })()}
-
-                    {field.type === "image" && (
-                      <ImageFieldInput
-                        value={strVal || null}
-                        onPreview={(url) =>
-                          onPreviewImage?.(url, `${desc.trim() || "Item"} (${field.name})`)
-                        }
-                        onChange={(nextUrl) =>
-                          setCustomFields((prev) => ({ ...prev, [field.id]: nextUrl }))
-                        }
-                      />
-                    )}
-
-                    {field.type === "date" && (
-                      <DateFieldInput
-                        value={strVal || null}
-                        onChange={(nextDate) =>
-                          setCustomFields((prev) => ({ ...prev, [field.id]: nextDate }))
-                        }
-                      />
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={() => onOpenChange(false)} className="rounded-md border px-4 py-2 text-sm font-medium transition-colors hover:bg-muted">Cancel</button>
-          <button type="button" onClick={handleSave} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90">Save</button>
-        </div>
-      </DialogContent>
-    </Dialog>
   )
 }
 
@@ -1091,14 +635,15 @@ export function ListEditor({
   )
 
   const handleRename = useCallback(
-    (
-      id: string,
-      description: string,
-      categoryId: string | null,
-      details: string | null = null,
-      newCategoryName?: string | null,
-      customFields?: Record<string, string | number | null> | null,
-    ) => {
+    (id: string, payload: ListItemSavePayload) => {
+      const {
+        description,
+        status,
+        categoryId,
+        details,
+        newCategoryName,
+        customFields,
+      } = payload
       const { id: finalCatId, name: finalCatName, nextCategories } = resolveCategory(
         categoryId,
         newCategoryName,
@@ -1109,6 +654,7 @@ export function ListEditor({
           ? {
               ...item,
               description,
+              status,
               category_id: finalCatId,
               category: finalCatName,
               details,
@@ -1131,14 +677,15 @@ export function ListEditor({
   )
 
   const handleAdd = useCallback(
-    (
-      description: string,
-      categoryId: string | null = null,
-      details: string | null = null,
-      newCategoryName?: string | null,
-      existingItemId?: string,
-      customFields?: Record<string, string | number | null> | null,
-    ) => {
+    (payload: ListItemSavePayload) => {
+      const {
+        description,
+        categoryId,
+        details,
+        newCategoryName,
+        existingItemId,
+        customFields,
+      } = payload
       const { id: finalCatId, name: finalCatName, nextCategories } = resolveCategory(
         categoryId,
         newCategoryName,
@@ -1956,7 +1503,7 @@ export function ListEditor({
         title={lightboxImage?.title}
       />
 
-      <ItemModal
+      <ListItemDetailDialog
         open={addingToCategory !== undefined}
         onOpenChange={(open) => {
           if (!open) setAddingToCategory(undefined)
@@ -1968,24 +1515,28 @@ export function ListEditor({
         onPreviewImage={(url, title) => setLightboxImage({ url, title })}
         onSave={handleAdd}
       />
-      <ItemModal
+      <ListItemDetailDialog
         open={!!editingItem}
         onOpenChange={(open) => {
           if (!open) setEditingItem(null)
         }}
-        initialDescription={editingItem?.description || ""}
-        initialDetails={editingItem?.details || ""}
-        initialCategory={editingItem?.category_id || editingItem?.category || null}
-        initialCustomFields={editingItem?.custom_fields || null}
-        initialLinkPreviews={editingItem?.link_previews || null}
+        item={
+          editingItem
+            ? items.find((i) => i.id === editingItem.id) ?? editingItem
+            : null
+        }
         categories={categories}
         fields={sortedFields}
         items={items}
         isEdit
         onPreviewImage={(url, title) => setLightboxImage({ url, title })}
-        onSave={(desc, catId, details, newCatName, _existingId, customFields) => {
+        onDelete={(id) => {
+          handleDelete(id)
+          setEditingItem(null)
+        }}
+        onSave={(payload) => {
           if (editingItem) {
-            handleRename(editingItem.id, desc, catId, details, newCatName, customFields)
+            handleRename(editingItem.id, payload)
             setEditingItem(null)
           }
         }}

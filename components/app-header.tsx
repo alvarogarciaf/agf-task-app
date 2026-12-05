@@ -57,6 +57,7 @@ interface AppHeaderProps {
   urgencies?: UrgencyLevel[]
   onUpdateTask?: (task: Task) => void
   onDeleteTask?: (id: string) => void
+  onDuplicateTask?: (task: Task) => Promise<Task | null>
   desktopTabs?: boolean
   tabBar?: React.ReactNode
   tabToolbar?: TabToolbarState
@@ -87,6 +88,7 @@ export function AppHeader({
   urgencies = [],
   onUpdateTask,
   onDeleteTask,
+  onDuplicateTask,
   desktopTabs = false,
   tabBar,
   tabToolbar,
@@ -109,6 +111,7 @@ export function AppHeader({
   const [includeClosed, setIncludeClosed] = useState(false)
   const [activeTask, setActiveTask] = useState<Task | null>(null)
   const [detailMode, setDetailMode] = useState<"view" | "edit">("view")
+  const [selectDescriptionOnOpen, setSelectDescriptionOnOpen] = useState(false)
   const [highlightedIdx, setHighlightedIdx] = useState(0)
 
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -247,6 +250,7 @@ export function AppHeader({
     if (shouldOpenFullScreen && onExpandFullScreen) {
       onExpandFullScreen(task.id, isMobile ? "edit" : "view")
     } else {
+      setSelectDescriptionOnOpen(false)
       setActiveTask(task)
       setDetailMode(isMobile ? "edit" : "view")
     }
@@ -724,7 +728,10 @@ export function AppHeader({
         task={activeTask}
         open={activeTask !== null}
         onOpenChange={(o) => {
-          if (!o) setActiveTask(null)
+          if (!o) {
+            setActiveTask(null)
+            setSelectDescriptionOnOpen(false)
+          }
         }}
         projects={projects}
         persons={persons}
@@ -733,12 +740,27 @@ export function AppHeader({
         urgencies={urgencies}
         onUpdate={onUpdateTask || (() => {})}
         onDelete={onDeleteTask}
+        onDuplicate={
+          onDuplicateTask
+            ? async (t) => {
+                const dup = await onDuplicateTask(t)
+                if (dup) {
+                  setDetailMode("edit")
+                  setSelectDescriptionOnOpen(true)
+                  setActiveTask(dup)
+                }
+              }
+            : undefined
+        }
+        selectDescriptionOnOpen={selectDescriptionOnOpen}
+        onDescriptionSelected={() => setSelectDescriptionOnOpen(false)}
         mode={detailMode}
         onModeChange={setDetailMode}
         portalContainer={tabPortalContainer}
         onExpandFullScreen={onExpandFullScreen}
         onNavigateProject={(projectId) => {
           setActiveTask(null)
+          setSelectDescriptionOnOpen(false)
           window.dispatchEvent(
             new CustomEvent("navigate-to-project", {
               detail: { projectId },

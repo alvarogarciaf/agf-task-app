@@ -24,8 +24,12 @@ export function buildAppObjectUrl(
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch {
+        // Fall back to textarea + execCommand when Clipboard API rejects
+      }
     }
     const textArea = document.createElement("textarea")
     textArea.value = text
