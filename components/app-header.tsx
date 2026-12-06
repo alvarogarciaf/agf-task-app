@@ -1,10 +1,10 @@
 "use client"
 
 import { useState, useRef, useEffect, useMemo } from "react"
-import { Search, Settings, Menu, Users, Tags, Tag as TagIcon, AlertCircle, Calendar, Trash2, Info, Bell, Circle, CheckCircle2, FolderKanban, ListChecks, FileText, Plus, ChevronLeft, ChevronRight } from "lucide-react"
+import { Search, Settings, Menu, Users, Tags, Tag as TagIcon, AlertCircle, Calendar, Trash2, Info, Bell, Circle, CheckCircle2, FolderKanban, ListChecks, FileText, Plus, ChevronLeft, ChevronRight, PanelLeft, PanelLeftClose } from "lucide-react"
 import { UserMenu } from "@/components/user-menu"
 import { ObjectIcon } from "@/components/ui/object-icon"
-import { useIsMobile } from "@/components/ui/use-mobile"
+import { useIsMobile } from "@/hooks/use-mobile"
 import type { TabToolbarState } from "@/components/tab-toolbar-context"
 import type { ViewKey, Task, Project, Person, Context, Tag, UrgencyLevel } from "@/lib/types"
 import type { TabUiState } from "@/lib/workspace-tabs"
@@ -70,6 +70,8 @@ interface AppHeaderProps {
   onForward?: () => void
   canGoBack?: boolean
   canGoForward?: boolean
+  sidebarCollapsed?: boolean
+  onToggleSidebar?: () => void
 }
 
 export function AppHeader({
@@ -101,6 +103,8 @@ export function AppHeader({
   onForward,
   canGoBack = true,
   canGoForward = false,
+  sidebarCollapsed = false,
+  onToggleSidebar,
 }: AppHeaderProps) {
   const title = view === "saved-view" ? savedViewName || "Saved View" : TITLES[view]
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -292,6 +296,21 @@ export function AppHeader({
       >
         {desktopTabs && (
           <div className="flex items-center gap-0.5 shrink-0 self-center text-muted-foreground mr-0.5">
+            {onToggleSidebar && (
+              <button
+                type="button"
+                onClick={onToggleSidebar}
+                className="mr-0.5 flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-muted hover:text-foreground active:scale-95"
+                aria-label={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+                title={sidebarCollapsed ? "Show sidebar (Ctrl+\\)" : "Hide sidebar (Ctrl+\\)"}
+              >
+                {sidebarCollapsed ? (
+                  <PanelLeft className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={onBack}
@@ -394,11 +413,13 @@ export function AppHeader({
             type="button"
             data-tour="universal-search"
             onClick={() => setSearchOpen(true)}
-            className="hidden h-10 items-center gap-2 rounded-md border border-border bg-card px-3 text-sm text-muted-foreground transition-all hover:bg-muted active:scale-[0.98] md:flex md:h-8 md:text-xs"
+            title="Search (Ctrl+K)"
+            aria-label="Search"
+            className="hidden h-10 items-center gap-2 rounded-md border border-border bg-card px-2.5 lg:px-3 text-sm text-muted-foreground transition-all hover:bg-muted active:scale-[0.98] md:flex md:h-8 md:text-xs"
           >
-            <Search className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Search…</span>
-            <span className="ml-2 hidden items-center font-mono text-xs sm:flex">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden lg:inline">Search…</span>
+            <span className="ml-1 hidden items-center font-mono text-xs xl:flex">
               Ctrl+K
             </span>
           </button>
@@ -434,7 +455,7 @@ export function AppHeader({
         <DialogContent
           disableTabPortal
           overlayClassName="z-[70]"
-          className="max-w-xl gap-0 overflow-hidden p-0 bg-card sm:rounded-xl border border-border shadow-2xl z-[70]"
+          className="w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-[min(36rem,calc(100%-2rem))] gap-0 overflow-hidden p-0 bg-card sm:rounded-xl border border-border shadow-2xl z-[70]"
         >
           <DialogTitle className="sr-only">Search Tasks</DialogTitle>
           

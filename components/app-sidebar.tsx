@@ -86,6 +86,7 @@ interface AppSidebarProps {
   onAddContext?: (name: string) => void
   onAddTag?: (name: string) => void
   forceExpandedGroups?: Record<string, boolean>
+  collapsed?: boolean
 }
 
 export function AppSidebar({
@@ -115,6 +116,7 @@ export function AppSidebar({
   onAddContext,
   onAddTag,
   forceExpandedGroups,
+  collapsed = false,
 }: AppSidebarProps) {
   const showActive = sidebarSelectionActive
   const items: NavItem[] = [
@@ -197,7 +199,12 @@ export function AppSidebar({
   }
 
   return (
-    <aside className="hidden md:flex pt-safe pb-safe h-[100dvh] w-64 max-w-[16rem] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground overflow-hidden">
+    <aside
+      className={cn(
+        "hidden pt-safe pb-safe h-[100dvh] w-56 lg:w-64 max-w-[16rem] shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground overflow-hidden",
+        !collapsed && "md:flex",
+      )}
+    >
 
       {/* App Branding */}
       <div className="mx-3 my-4 flex items-center gap-2.5 px-3 py-2">

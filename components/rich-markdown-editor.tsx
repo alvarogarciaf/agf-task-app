@@ -2338,7 +2338,7 @@ function EditorSurface({
     setEditingLink(null)
   }
 
-  const toolbarButton = "inline-flex h-11 w-11 md:h-7 md:w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+  const toolbarButton = "inline-flex h-10 w-10 md:h-7 md:w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
   const iconClass = "h-5 w-5 md:h-4 md:w-4"
 
   const headingLevels = ["h1", "h2", "h3", "p"] as const
@@ -2352,16 +2352,36 @@ function EditorSurface({
 
   const showToolbar = !isMobile || isFocused
 
+  // Keep --keyboard-toolbar-height strictly synchronized with mobile focus state and clean up on unmount
+  useEffect(() => {
+    if (isMobile && isFocused) {
+      document.documentElement.style.setProperty("--keyboard-toolbar-height", "50px")
+    } else {
+      document.documentElement.style.removeProperty("--keyboard-toolbar-height")
+    }
+    return () => {
+      document.documentElement.style.removeProperty("--keyboard-toolbar-height")
+    }
+  }, [isMobile, isFocused])
+
+  useEffect(() => {
+    return () => {
+      if (blurTimeoutRef.current) {
+        clearTimeout(blurTimeoutRef.current)
+      }
+    }
+  }, [])
+
   return (
-    <div className={cn("flex min-h-0 flex-col", className)}>
+    <div className={cn("flex min-h-0 min-w-0 flex-col", className)}>
       {showToolbar && (
         <div 
           className={cn(
-            "flex items-center gap-0.5 px-1.5 py-1",
+            "flex items-center gap-0.5 py-1",
             variant === "ghost" ? "bg-transparent border-transparent" : "border-border bg-muted/30",
             isMobile
-              ? "fixed bottom-0 left-0 right-0 z-50 border-t bg-background shadow-[0_-4px_10px_rgba(0,0,0,0.1)]"
-              : variant === "ghost" ? "mb-1 flex-wrap" : "rounded-t-md border border-b-0 flex-wrap"
+              ? "fixed bottom-0 left-0 right-0 z-50 overflow-x-auto no-scrollbar border-t bg-background px-1.5 shadow-[0_-4px_10px_rgba(0,0,0,0.1)]"
+              : variant === "ghost" ? "mb-1 flex-wrap px-0" : "rounded-t-md border border-b-0 flex-wrap px-1.5"
           )}
           onMouseDown={(e) => {
             // Prevent toolbar clicks from stealing focus and triggering blur
@@ -2389,14 +2409,14 @@ function EditorSurface({
               </button>
             </>
           )}
-          <span className="mx-0.5 h-5 w-px bg-border md:mx-1 md:h-4" />
+          <span className="mx-0.5 h-5 w-px shrink-0 bg-border md:mx-1 md:h-4" />
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => toggleInlineFormat("bold")} className={toolbarButton} title="Bold" aria-label="Bold">
             <Bold className={iconClass} />
           </button>
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => toggleInlineFormat("italic")} className={toolbarButton} title="Italic" aria-label="Italic">
             <Italic className={iconClass} />
           </button>
-          <span className="mx-0.5 h-5 w-px bg-border md:mx-1 md:h-4" />
+          <span className="mx-0.5 h-5 w-px shrink-0 bg-border md:mx-1 md:h-4" />
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("insertUnorderedList")} className={toolbarButton} title="Bullet list" aria-label="Bullet list">
             <List className={iconClass} />
           </button>
@@ -2406,7 +2426,7 @@ function EditorSurface({
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("outdent")} className={toolbarButton} title="Outdent" aria-label="Outdent">
             <Outdent className={iconClass} />
           </button>
-          <span className="mx-0.5 h-5 w-px bg-border md:mx-1 md:h-4" />
+          <span className="mx-0.5 h-5 w-px shrink-0 bg-border md:mx-1 md:h-4" />
           <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => fileInputRef.current?.click()} className={toolbarButton} title="Insert Image" aria-label="Insert Image">
             <ImageIcon className={iconClass} />
           </button>
@@ -2441,11 +2461,11 @@ function EditorSurface({
             </Popover>
           )}
 
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <button type="button" onClick={handleCopyMarkdown} className={toolbarButton} title="Copy as Markdown" aria-label="Copy as Markdown">
               <Copy className={iconClass} />
             </button>
-            {trailingTool && <div>{trailingTool}</div>}
+            {trailingTool && <div className="shrink-0">{trailingTool}</div>}
           </div>
         </div>
       )}
@@ -2473,9 +2493,6 @@ function EditorSurface({
               }
             }
           }
-          if (isMobile) {
-            document.documentElement.style.setProperty("--keyboard-toolbar-height", "48px")
-          }
         }}
         onBlur={() => {
           isFocusedRef.current = false
@@ -2486,7 +2503,6 @@ function EditorSurface({
           blurTimeoutRef.current = setTimeout(() => {
             if (!isFocusedRef.current) {
               setIsFocused(false)
-              document.documentElement.style.removeProperty("--keyboard-toolbar-height")
             }
           }, 200)
         }}
@@ -2505,7 +2521,7 @@ function EditorSurface({
         onDrop={handleDrop}
         data-placeholder={placeholder}
         className={cn(
-          "rich-editor prose prose-sm md:prose-base dark:prose-invert max-w-none min-h-0 w-full flex-1 border text-sm md:text-base leading-relaxed text-foreground/90 overflow-y-auto outline-none transition-colors",
+          "rich-editor prose prose-sm md:prose-base dark:prose-invert max-w-none min-h-0 min-w-0 w-full flex-1 border text-sm md:text-base leading-relaxed text-foreground/90 overflow-y-auto [overflow-wrap:anywhere] outline-none transition-colors",
           variant === "ghost" ? "border-transparent bg-transparent px-0 py-1.5" : "border-border bg-background p-3",
           (!isMobile && variant !== "ghost") ? "rounded-b-md" : (variant !== "ghost" ? "rounded-md" : ""),
           variant !== "ghost" && "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring focus:outline-none focus:ring-1 focus:ring-ring",
@@ -2867,11 +2883,11 @@ export function RichMarkdownEditor({
           <button
             type="button"
             onClick={() => setExpanded(true)}
-            className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex h-10 w-10 md:h-7 md:w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             title="Expand editor"
             aria-label="Expand editor"
           >
-            <Maximize2 className="h-4 w-4" />
+            <Maximize2 className="h-5 w-5 md:h-4 md:w-4" />
           </button>
         }
       />
@@ -2880,8 +2896,8 @@ export function RichMarkdownEditor({
         <DialogContent className={cn(
           "flex flex-col gap-0 overflow-hidden p-0",
           isMobile 
-            ? "fixed inset-0 z-50 h-[100dvh] w-full max-w-none translate-x-0 translate-y-0 rounded-none border-none shadow-none" 
-            : "max-h-[85vh] h-[85vh] max-w-3xl sm:rounded-lg"
+            ? "fixed inset-0 z-50 h-[100dvh] w-full max-w-none sm:max-w-none translate-x-0 translate-y-0 rounded-none border-none shadow-none"
+            : "max-h-[85vh] h-[85vh] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-[min(48rem,calc(100%-2rem))] sm:rounded-lg"
         )}>
           <DialogTitle className="sr-only">Edit Description</DialogTitle>
           <div className="flex items-center justify-between border-b border-border bg-card px-4 py-3">

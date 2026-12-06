@@ -704,6 +704,7 @@ export function ObjectEditFields({
   detailsRef,
   onSubmit,
   isMobile,
+  collapsibleProperties,
   defaultPropertiesOpen,
   onNavigateProject,
 }: {
@@ -721,9 +722,11 @@ export function ObjectEditFields({
   detailsRef?: React.RefObject<HTMLDivElement | null>
   onSubmit?: () => void
   isMobile?: boolean
+  collapsibleProperties?: boolean
   defaultPropertiesOpen?: boolean
   onNavigateProject?: (projectId: string) => void
 }) {
+  const useCollapsibleProperties = collapsibleProperties ?? !!isMobile
   const [propertiesOpen, setPropertiesOpen] = useState(defaultPropertiesOpen ?? false)
 
   const assignedProject = draft.project_id
@@ -765,9 +768,9 @@ export function ObjectEditFields({
   }
 
   const propertiesContent = (
-    <div className={cn("grid gap-5", !isMobile && "mt-5")}>
+    <div className={cn("grid min-w-0 gap-5", !useCollapsibleProperties && "mt-5")}>
       {!isNote && (
-        <div>
+        <div className="min-w-0">
           <Label icon={<Tag className="h-3.5 w-3.5" />}>
             Contexts
             <span className="ml-1.5 font-mono text-[11px] text-muted-foreground/70">
@@ -789,7 +792,7 @@ export function ObjectEditFields({
       )}
 
       {isNote && (
-        <div>
+        <div className="min-w-0">
           <Label icon={<Tag className="h-3.5 w-3.5" />}>
             Tags
             <span className="ml-1.5 font-mono text-[11px] text-muted-foreground/70">
@@ -809,8 +812,8 @@ export function ObjectEditFields({
         </div>
       )}
 
-      <div className="flex flex-wrap gap-4">
-        <div className="flex-1 min-w-[200px]">
+      <div className="flex min-w-0 flex-wrap gap-4">
+        <div className="min-w-[min(200px,100%)] flex-1">
           <Label icon={<FolderKanban className="h-3.5 w-3.5" />}>Project</Label>
           <ProjectSelect
             projects={projects.filter((p) => p.status !== "Closed" || p.id === draft.project_id)}
@@ -831,7 +834,7 @@ export function ObjectEditFields({
           />
         </div>
 
-        <div className="flex-1 min-w-[200px]">
+        <div className="min-w-[min(200px,100%)] flex-1">
           <div className="flex items-center justify-between">
             <Label icon={<User className="h-3.5 w-3.5" />}>Person</Label>
             {isProjectShared && (
@@ -851,8 +854,8 @@ export function ObjectEditFields({
       </div>
 
       {!isNote && (
-        <div className="flex flex-wrap gap-4">
-          <div className="flex-1 min-w-[180px]">
+        <div className="flex min-w-0 flex-wrap gap-4">
+          <div className="min-w-[min(180px,100%)] flex-1">
             <Label icon={<Calendar className="h-3.5 w-3.5" />}>Show on</Label>
             <FormDateField
               value={draft.show_on}
@@ -860,7 +863,7 @@ export function ObjectEditFields({
             />
           </div>
 
-          <div className="flex-1 min-w-[180px]">
+          <div className="min-w-[min(180px,100%)] flex-1">
             <Label icon={<Calendar className="h-3.5 w-3.5" />}>Action date</Label>
             <FormDateField
               value={draft.action_date}
@@ -871,8 +874,8 @@ export function ObjectEditFields({
       )}
 
       {isNote && (
-        <div className="flex flex-wrap gap-4">
-          <div className="flex-1 min-w-[200px]">
+        <div className="flex min-w-0 flex-wrap gap-4">
+          <div className="min-w-[min(200px,100%)] flex-1">
             <Label icon={<Calendar className="h-3.5 w-3.5" />}>
               Date Override
             </Label>
@@ -930,7 +933,7 @@ export function ObjectEditFields({
 
   return (
     <>
-      <div className="mb-2 flex items-start gap-2">
+      <div className="mb-2 flex min-w-0 items-start gap-2">
         {isNote && (() => {
           const project = draft.project_id ? projects.find((p) => p.id === draft.project_id) : null
           const displayIconName = draft.icon || project?.icon || "FileText"
@@ -1042,7 +1045,7 @@ export function ObjectEditFields({
             }
           }}
           placeholder="Enter a title or description"
-          className="w-full resize-none bg-transparent px-0 py-1 text-xl font-bold leading-snug tracking-tight text-foreground outline-none placeholder:text-muted-foreground/50"
+          className="min-w-0 flex-1 w-full resize-none bg-transparent px-0 py-1 text-xl font-bold leading-snug tracking-tight text-foreground outline-none placeholder:text-muted-foreground/50"
           rows={1}
           style={{ border: "none", boxShadow: "none", fieldSizing: "content" as any }}
         />
@@ -1081,12 +1084,12 @@ export function ObjectEditFields({
                 )
               }
             }}
-            className="group inline-flex items-center gap-1 text-xs sm:text-sm font-medium transition-opacity hover:opacity-80 active:opacity-60 cursor-pointer select-none py-0.5"
+            className="group inline-flex min-w-0 max-w-full items-center gap-1 text-xs sm:text-sm font-medium transition-opacity hover:opacity-80 active:opacity-60 cursor-pointer select-none py-0.5"
             title={`Open project: ${assignedProject.name}`}
             aria-label={`Open project: ${assignedProject.name}`}
           >
             <span
-              className="truncate max-w-[240px] sm:max-w-md font-medium hover:underline"
+              className="truncate font-medium hover:underline"
               style={assignedProject.color ? { color: assignedProject.color } : undefined}
             >
               {assignedProject.name}
@@ -1109,9 +1112,7 @@ export function ObjectEditFields({
         </div>
       )}
 
-
-
-      {isMobile ? (
+      {useCollapsibleProperties ? (
         <>
           <Collapsible open={propertiesOpen} onOpenChange={setPropertiesOpen} className="mt-4">
             <CollapsibleTrigger className="flex w-full items-center justify-between py-2 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground [&[data-state=open]>svg]:rotate-180">

@@ -768,6 +768,23 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
   }
 
   const isMobile = useIsMobile()
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false
+    try {
+      return localStorage.getItem("velocity:sidebar:collapsed") === "true"
+    } catch {
+      return false
+    }
+  })
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem("velocity:sidebar:collapsed", String(next))
+      } catch {}
+      return next
+    })
+  }, [])
 
   const [editingProject, setEditingProject] = useState<Project | null>(null)
   const currentProject = useMemo(() => {
@@ -1549,6 +1566,12 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
         return
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key === "\\" && !isMobile) {
+        e.preventDefault()
+        toggleSidebar()
+        return
+      }
+
       if (((e.ctrlKey || e.metaKey) || e.altKey) && e.key.toLowerCase() === "n") {
         e.preventDefault()
         const currentTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current) ?? tabsRef.current[0]
@@ -1674,7 +1697,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
     }
     window.addEventListener("keydown", handleKey)
     return () => window.removeEventListener("keydown", handleKey)
-  }, [isMobile, addTab, selectTab, navigateActiveTab, handleNavigate, handleDesktopBack, handleDesktopForward])
+  }, [isMobile, addTab, toggleSidebar, selectTab, navigateActiveTab, handleNavigate, handleDesktopBack, handleDesktopForward])
 
   useEffect(() => {
     const viewParam = searchParams.get("view")
@@ -2276,6 +2299,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
         active={sidebarActive.view ?? "home"}
         activeSavedViewId={sidebarActive.savedViewId}
         sidebarSelectionActive={sidebarActive.view !== null}
+        collapsed={sidebarCollapsed}
         onChange={isMobile ? handleNavigate : navigateActiveTab}
         onEditSavedView={setEditingView}
         onDeleteSavedView={handleDeleteSavedView}
@@ -2340,6 +2364,8 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
           onDeleteTask={handleDeleteTask}
           onDuplicateTask={handleDuplicateTask}
           desktopTabs={!isMobile}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
           onBack={handleDesktopBack}
           onForward={handleDesktopForward}
           canGoBack={canDesktopGoBack}
@@ -2475,7 +2501,7 @@ export function AppContent({ user, onSignOut }: AppContentProps) {
               {/* Mobile Floating Search Button */}
               <div 
                 style={{ bottom: "calc(var(--bottom-nav-height, 72px) + 76px)" }}
-                className="fixed right-4 z-50 flex flex-col items-end gap-3 md:hidden"
+                className="fixed right-4 z-40 flex flex-col items-end gap-3 md:hidden"
               >
                 <button
                   type="button"

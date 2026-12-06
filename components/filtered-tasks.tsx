@@ -1476,7 +1476,7 @@ export function FilteredTasks({
       {/* Mobile Actions Overlay */}
       <div 
         style={{ bottom: "calc(var(--bottom-nav-height, 72px) + 16px)" }}
-        className="fixed right-4 z-50 flex flex-col items-end gap-3 md:hidden"
+        className="fixed right-4 z-40 flex flex-col items-end gap-3 md:hidden"
       >
         {onCreate && (
           <button

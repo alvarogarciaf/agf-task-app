@@ -256,8 +256,8 @@ export function ListItemDetailDialog({
         className={cn(
           "flex flex-col gap-0 overflow-hidden p-0",
           isMobile
-            ? "fixed inset-0 z-50 h-full w-full max-w-none translate-x-0 translate-y-0 rounded-none border-none duration-200 shadow-none"
-            : "max-h-[88vh] sm:max-w-2xl sm:rounded-lg",
+            ? "fixed inset-0 z-50 h-[100dvh] w-full max-w-none sm:max-w-none translate-x-0 translate-y-0 rounded-none border-none duration-200 shadow-none"
+            : "max-h-[88vh] w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-[min(42rem,calc(100%-2rem))] sm:rounded-lg",
         )}
       >
         <DialogTitle className="sr-only">

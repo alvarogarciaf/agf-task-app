@@ -1058,7 +1058,7 @@ export function PublicListView({
           if (!open) setLightboxImage(null)
         }}
       >
-        <DialogContent className="max-w-4xl border-border/60 bg-background/95 p-3">
+        <DialogContent className="w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-[min(56rem,calc(100%-2rem))] border-border/60 bg-background/95 p-3">
           <DialogTitle className="sr-only">
             {lightboxImage?.title || "Image preview"}
           </DialogTitle>

@@ -347,6 +347,24 @@ export function TaskDetailDialog({
     }
   }, [isSidebar, task?.id])
 
+  // Also flush pending debounced edits when an open dialog unmounts (e.g. resizing across mobile/desktop breakpoint)
+  const openRef = useRef(open)
+  openRef.current = open
+  useEffect(() => {
+    if (isSidebar) return
+    return () => {
+      if (!openRef.current || isSavedRef.current || isDiscardingRef.current || isActuallyCreatingRef.current) return
+      const currentDraft = draftRef.current
+      if (dirtyRef.current && currentDraft && (currentDraft.description || "").trim()) {
+        const finalDraft = { ...currentDraft, updated_at: Date.now() }
+        if (autoProcessRef.current && !finalDraft.processed) {
+          finalDraft.processed = true
+        }
+        onUpdateRef.current(finalDraft)
+      }
+    }
+  }, [isSidebar])
+
   // Close sidebar on Escape when no popover/dialog is open
   useEffect(() => {
     if (!isSidebar || !open) return
@@ -649,11 +667,11 @@ export function TaskDetailDialog({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 ml-auto">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 ml-auto">
           <button
             type="button"
             onClick={convertType}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-4 py-2.5 text-sm text-muted-foreground transition-colors hover:text-foreground md:px-3 md:py-1.5 md:text-xs whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-2 text-xs sm:px-3.5 sm:py-2 sm:text-sm text-muted-foreground transition-colors hover:text-foreground md:px-3 md:py-1.5 md:text-xs whitespace-nowrap"
             title={isNote ? "Convert this note into a task" : "Convert this task into a note"}
           >
             <ArrowLeftRight className="h-3 w-3" />
@@ -663,7 +681,7 @@ export function TaskDetailDialog({
             <button
               type="button"
               onClick={handleDelete}
-              className="inline-flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm font-medium text-destructive transition-colors hover:bg-destructive/20 md:px-2.5 md:py-1.5 md:text-xs whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs sm:px-3 sm:py-2 sm:text-sm font-medium text-destructive transition-colors hover:bg-destructive/20 md:px-2.5 md:py-1.5 md:text-xs whitespace-nowrap"
               title={isNote ? "Delete note" : "Delete task"}
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -673,7 +691,7 @@ export function TaskDetailDialog({
           <button
             type="button"
             onClick={isActuallyCreating ? handleDiscard : handleClose}
-            className="rounded-md border border-border bg-background px-4 py-2.5 text-sm text-muted-foreground transition-colors hover:text-foreground md:px-3 md:py-1.5 md:text-xs whitespace-nowrap"
+            className="rounded-md border border-border bg-background px-3 py-2 text-xs sm:px-3.5 sm:py-2 sm:text-sm text-muted-foreground transition-colors hover:text-foreground md:px-3 md:py-1.5 md:text-xs whitespace-nowrap"
           >
             {isActuallyCreating ? "Discard" : "Close"}
           </button>
@@ -682,7 +700,7 @@ export function TaskDetailDialog({
             onClick={isActuallyCreating ? handleSaveAndClose : saveWithoutClose}
             disabled={isActuallyCreating ? !(draft.description || "").trim() : (!dirty || !(draft.description || "").trim())}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-4 py-2.5 text-sm font-medium transition-colors md:px-3.5 md:py-1.5 md:text-xs whitespace-nowrap",
+              "inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs sm:px-3.5 sm:py-2 sm:text-sm font-medium transition-colors md:px-3.5 md:py-1.5 md:text-xs whitespace-nowrap",
               (isActuallyCreating ? !!(draft.description || "").trim() : dirty)
                 ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs"
                 : "bg-muted text-muted-foreground border border-border/40 cursor-not-allowed opacity-60"
@@ -749,15 +767,15 @@ export function TaskDetailDialog({
         }}
         showCloseButton={false}
         portalContainer={isMobile ? null : portalContainer}
-        disableTabPortal={!!portalContainer}
+        disableTabPortal={isMobile || !!portalContainer}
         overlayClassName={isMobile ? "hidden" : ""}
         className={cn(
           "gap-0 overflow-hidden p-0",
           isMobile 
-            ? "fixed inset-0 z-50 flex h-full w-full max-w-none translate-x-0 translate-y-0 flex-col rounded-none border-none duration-200 shadow-none" 
+            ? "fixed inset-0 z-50 flex h-[100dvh] w-full max-w-none sm:max-w-none translate-x-0 translate-y-0 flex-col rounded-none border-none duration-200 shadow-none" 
             : draft.is_list && (listViewMode === "table" || listViewMode === "cards")
-              ? cn(portalContainer && "max-h-[calc(100%-2rem)]", "sm:max-w-4xl lg:max-w-5xl sm:rounded-lg")
-              : cn(portalContainer && "max-h-[calc(100%-2rem)]", "sm:max-w-2xl sm:rounded-lg")
+              ? cn(portalContainer && "max-h-[calc(100%-2rem)]", "w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-[min(56rem,calc(100%-2rem))] lg:max-w-[min(64rem,calc(100%-2rem))] sm:rounded-lg")
+              : cn(portalContainer && "max-h-[calc(100%-2rem)]", "w-[calc(100%-2rem)] max-w-[calc(100%-2rem)] sm:max-w-[min(42rem,calc(100%-2rem))] sm:rounded-lg")
         )}
       >
         <DialogTitle className="sr-only">

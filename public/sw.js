@@ -1,4 +1,4 @@
-const CACHE_NAME = "tasker-agf-v1796125618544";
+const CACHE_NAME = "tasker-agf-v1796472089986";
 const IMAGE_CACHE_NAME = "tasker-images-v1";
 const MAX_IMAGE_CACHE_ENTRIES = 60;
 const MAX_CACHED_IMAGE_BYTES = 5 * 1024 * 1024;
