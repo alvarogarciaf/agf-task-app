@@ -328,6 +328,40 @@ export async function firestoreSet(docPath: string, data: Record<string, any>): 
   if (!res.ok) throw new Error(`Firestore SET ${docPath}: ${res.status} ${await res.text()}`);
 }
 
+export async function firestoreUpsertWithServerTimestamp(
+  docPath: string,
+  data: Record<string, any>,
+  timestampField: string = "serverTimestamp"
+): Promise<void> {
+  const token = await getAccessToken();
+  const fields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (k === timestampField) continue;
+    fields[k] = toFsVal(v);
+  }
+  const res = await fetch(`${fsBase}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: `projects/${projectId}/databases/(default)/documents/${docPath}`,
+            fields,
+          },
+          updateTransforms: [
+            {
+              fieldPath: timestampField,
+              setToServerValue: "REQUEST_TIME",
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`Firestore COMMIT ${docPath}: ${res.status} ${await res.text()}`);
+}
+
 export async function firestoreList(collectionPath: string, options?: { select?: string[]; where?: { field: string; op: string; value: any }; limit?: number }): Promise<FirestoreDoc[]> {
   const token = await getAccessToken();
 

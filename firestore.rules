@@ -51,5 +51,16 @@ service cloud.firestore {
     match /public_pages/{publicId} {
       allow read, write: if false;
     }
+
+    // ── MCP OAuth 2.1 state (managed exclusively by server API) ──
+    match /mcp_oauth_clients/{clientId} {
+      allow read, write: if false;
+    }
+    match /mcp_oauth_codes/{codeHash} {
+      allow read, write: if false;
+    }
+    match /mcp_oauth_tokens/{tokenHash} {
+      allow read, write: if false;
+    }
   }
 }
