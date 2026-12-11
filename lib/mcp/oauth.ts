@@ -110,8 +110,30 @@ export function buildAuthorizationServerMetadata(origin: string) {
     token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
     code_challenge_methods_supported: ["S256"],
     scopes_supported: [...OAUTH_SCOPES],
+    authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
   };
+}
+
+/**
+ * Records non-sensitive OAuth/MCP diagnostic telemetry to Firestore for
+ * troubleshooting handshake issues. Never pass secrets, codes, or tokens.
+ */
+export async function recordOAuthDebugEvent(
+  event: string,
+  meta: Record<string, string | number | boolean | null>
+): Promise<void> {
+  try {
+    const id = `${Date.now()}_${randomBytes(4).toString("hex")}`;
+    await firestoreSet(`mcp_oauth_debug/${id}`, {
+      event,
+      ts: Date.now(),
+      iso: new Date().toISOString(),
+      ...meta,
+    });
+  } catch {
+    // Diagnostics must never break auth flows
+  }
 }
 
 // ── Redirect URI & Client Validation ────────────────────────────────────

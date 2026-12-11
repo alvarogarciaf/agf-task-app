@@ -62,5 +62,8 @@ service cloud.firestore {
     match /mcp_oauth_tokens/{tokenHash} {
       allow read, write: if false;
     }
+    match /mcp_oauth_debug/{eventId} {
+      allow read, write: if false;
+    }
   }
 }

@@ -1,8 +1,10 @@
 import { verifyIdToken } from "@/lib/firebase/admin-rest";
 import {
   corsPreflightResponse,
+  getOrigin,
   issueAuthorizationCode,
   jsonWithCors,
+  recordOAuthDebugEvent,
   validateClientAndRedirect,
 } from "@/lib/mcp/oauth";
 
@@ -41,11 +43,22 @@ export async function POST(req: Request) {
       resource,
     });
 
+    const origin = getOrigin(req);
     const redirectUrl = new URL(client.redirect_uri);
     redirectUrl.searchParams.set("code", code);
     if (state) {
       redirectUrl.searchParams.set("state", state);
     }
+    redirectUrl.searchParams.set("iss", origin);
+
+    await recordOAuthDebugEvent("approve_ok", {
+      client_id: client.client_id,
+      redirect_host: redirectUrl.host,
+      has_state: Boolean(state),
+      state_len: state.length,
+      has_challenge: Boolean(codeChallenge),
+      iss: origin,
+    });
 
     return jsonWithCors(
       req,
@@ -53,6 +66,9 @@ export async function POST(req: Request) {
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch (err: any) {
+    await recordOAuthDebugEvent("approve_err", {
+      error: String(err?.message || "unknown"),
+    });
     return jsonWithCors(
       req,
       { error: err?.message || "Authorization approval failed" },

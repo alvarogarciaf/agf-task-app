@@ -5,6 +5,7 @@ import {
   corsPreflightResponse,
   getCorsHeaders,
   getOrigin,
+  recordOAuthDebugEvent,
   verifyMcpAccessToken,
   type VerifiedMcpAuth,
 } from "@/lib/mcp/oauth";
@@ -57,6 +58,10 @@ function withCors(req: Request, res: Response): Response {
 export async function POST(req: Request) {
   const auth = await authenticateMcpRequest(req);
   if (!auth) {
+    await recordOAuthDebugEvent("mcp_401", {
+      has_auth_header: Boolean(req.headers.get("authorization")),
+      ua: (req.headers.get("user-agent") || "").slice(0, 80),
+    });
     return unauthorizedResponse(req, "Valid OAuth Bearer token required.");
   }
 
@@ -73,6 +78,15 @@ export async function POST(req: Request) {
       { status: 400, headers: getCorsHeaders(req) }
     );
   }
+
+  const rpcMethod =
+    parsedBody && typeof parsedBody === "object" && "method" in parsedBody
+      ? String((parsedBody as any).method)
+      : "batch_or_unknown";
+  await recordOAuthDebugEvent("mcp_post", {
+    client_id: auth.clientId,
+    rpc_method: rpcMethod,
+  });
 
   // Ensure Accept header satisfies StreamableHTTPServerTransport's strict check
   // even for clients that only send `Accept: application/json` or `*/*`.
