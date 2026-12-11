@@ -1,4 +1,4 @@
-const CACHE_NAME = "tasker-agf-v1796948331479";
+const CACHE_NAME = "tasker-agf-v1796950313538";
 const IMAGE_CACHE_NAME = "tasker-images-v1";
 const MAX_IMAGE_CACHE_ENTRIES = 60;
 const MAX_CACHED_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -150,6 +150,7 @@ const NETWORK_ONLY_PATTERNS = [
   /\/api\//,
   /\/p\//,
   /\/oauth\//,
+  /\/oauth-metadata\//,
   /\/\.well-known\//,
   /\/mcp(\/|$)/,
 ];

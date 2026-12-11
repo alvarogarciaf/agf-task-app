@@ -19,6 +19,32 @@
       "**/.*",
       "**/node_modules/**"
     ],
+    "rewrites": [
+      {
+        "source": "/.well-known/oauth-protected-resource",
+        "destination": "/oauth-metadata/protected-resource.json"
+      },
+      {
+        "source": "/.well-known/oauth-protected-resource/**",
+        "destination": "/oauth-metadata/protected-resource.json"
+      },
+      {
+        "source": "/.well-known/oauth-authorization-server",
+        "destination": "/oauth-metadata/authorization-server.json"
+      },
+      {
+        "source": "/.well-known/oauth-authorization-server/**",
+        "destination": "/oauth-metadata/authorization-server.json"
+      },
+      {
+        "source": "/.well-known/openid-configuration",
+        "destination": "/oauth-metadata/authorization-server.json"
+      },
+      {
+        "source": "/.well-known/openid-configuration/**",
+        "destination": "/oauth-metadata/authorization-server.json"
+      }
+    ],
     "headers": [
       {
         "source": "/sw.js",
@@ -26,6 +52,48 @@
           {
             "key": "Cache-Control",
             "value": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0"
+          }
+        ]
+      },
+      {
+        "source": "/oauth-metadata/**",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json; charset=utf-8"
+          },
+          {
+            "key": "Access-Control-Allow-Origin",
+            "value": "*"
+          },
+          {
+            "key": "Access-Control-Allow-Methods",
+            "value": "GET, OPTIONS"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
+          }
+        ]
+      },
+      {
+        "source": "/.well-known/**",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "application/json; charset=utf-8"
+          },
+          {
+            "key": "Access-Control-Allow-Origin",
+            "value": "*"
+          },
+          {
+            "key": "Access-Control-Allow-Methods",
+            "value": "GET, OPTIONS"
+          },
+          {
+            "key": "Cache-Control",
+            "value": "no-store"
           }
         ]
       }

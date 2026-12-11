@@ -1,0 +1,14 @@
+{
+  "resource": "https://tasks.garciaamar.com/mcp",
+  "authorization_servers": [
+    "https://tasks.garciaamar.com"
+  ],
+  "bearer_methods_supported": [
+    "header"
+  ],
+  "scopes_supported": [
+    "mcp:read",
+    "mcp:write"
+  ],
+  "resource_name": "Tasker AGF MCP"
+}
