@@ -2,6 +2,7 @@ import "server-only";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  addListFields,
   addListItems,
   createContext,
   createItem,
@@ -19,8 +20,10 @@ import {
   listTags,
   listUrgencies,
   queryItems,
+  removeListField,
   removeListItem,
   updateItem,
+  updateListField,
   updateListItem,
   updateProject,
 } from "@/lib/mcp/firestore-store";
@@ -66,7 +69,9 @@ export function createTaskerMcpServer(uid: string): McpServer {
         "Dates use YYYY-MM-DD format (e.g. 2026-12-10). " +
         "Tasks with processed=false appear in the Inbox for triage; set processed=true when filing directly into a project/context. " +
         "Notes always have type='note' and processed=true. " +
-        "Lists are tasks or notes with is_list=true containing list_items; use add_list_items / update_list_item / remove_list_item to manage items inside an existing list.",
+        "Lists are structured table/database notes or tasks with is_list=true, custom columns (list_fields of type text, number, link, image, or date), categories (list_categories), and rows (list_items). " +
+        "When importing tabular or structured data (such as medical history, reading lists, or expenses), use create_note (or create_task) with list_fields, optional list_categories, and list_items where each row's custom_fields is keyed by column name (e.g. { 'Date': '2025-04-12', 'Doctor': 'Dr. Lee' }). " +
+        "Use add_list_fields / update_list_field / remove_list_field to manage columns, and add_list_items / update_list_item / remove_list_item to manage rows on an existing list.",
     }
   );
 
@@ -218,11 +223,32 @@ export function createTaskerMcpServer(uid: string): McpServer {
 
   // ── Tasks & Notes: Write ──────────────────────────────────────────────
 
+  const listFieldTypeEnum = z.enum(["text", "number", "link", "image", "date"]);
+
+  const listFieldInputSchema = z.object({
+    name: z.string().min(1).describe("Column display name (e.g. 'Date', 'Doctor', 'Dosage', 'Cost')."),
+    type: listFieldTypeEnum.describe(
+      "Column data type: 'text', 'number', 'link', 'image', or 'date' (YYYY-MM-DD)."
+    ),
+  });
+
+  const listCategoryInputSchema = z.object({
+    name: z.string().min(1).describe("Category name (e.g. 'Visits', 'Labs', 'Prescriptions')."),
+    color: z.string().nullable().optional().describe("Optional hex color (e.g. '#3b82f6')."),
+    icon: z.string().nullable().optional().describe("Optional Lucide icon name (e.g. 'HeartPulse')."),
+  });
+
   const listItemInputSchema = z.object({
-    description: z.string().min(1).describe("The list item text."),
-    details: z.string().nullable().optional().describe("Optional extra details for the list item."),
+    description: z.string().min(1).describe("The list item title / primary cell text."),
+    details: z.string().nullable().optional().describe("Optional extra notes/details for the list item."),
     category: z.string().nullable().optional().describe("Optional category name (created automatically if new)."),
     status: z.enum(["Open", "Done"]).optional().default("Open"),
+    custom_fields: z
+      .record(z.union([z.string(), z.number(), z.null()]))
+      .optional()
+      .describe(
+        "Optional map of custom column values keyed by column name (case-insensitive) or column ID. Dates should use YYYY-MM-DD."
+      ),
   });
 
   server.registerTool(
@@ -230,7 +256,7 @@ export function createTaskerMcpServer(uid: string): McpServer {
     {
       title: "Create Task",
       description:
-        "Create a new task in Tasker AGF. Accepts project, contexts, tags, person, and urgency by either name or ID. Set processed=false (default) to place in Inbox, or processed=true when already organized.",
+        "Create a new task in Tasker AGF. Accepts project, contexts, tags, person, and urgency by either name or ID. Set processed=false (default) to place in Inbox, or processed=true when already organized. Supports creating a structured list with custom columns (list_fields), categories, and initial rows in one call.",
       inputSchema: {
         description: z.string().min(1).describe("Short task title / description."),
         details: z.string().nullable().optional().describe("Optional markdown notes/details."),
@@ -258,7 +284,18 @@ export function createTaskerMcpServer(uid: string): McpServer {
         icon: z.string().nullable().optional(),
         color: z.string().nullable().optional(),
         is_list: z.boolean().optional().describe("Set true to make this task a checklist/list."),
-        list_items: z.array(listItemInputSchema).optional().describe("Optional initial list items (implies is_list=true)."),
+        list_fields: z
+          .array(listFieldInputSchema)
+          .optional()
+          .describe("Optional custom column definitions for this list (implies is_list=true)."),
+        list_categories: z
+          .array(listCategoryInputSchema)
+          .optional()
+          .describe("Optional category definitions with colors/icons (implies is_list=true)."),
+        list_items: z
+          .array(listItemInputSchema)
+          .optional()
+          .describe("Optional initial list rows (implies is_list=true). custom_fields keys can use column names from list_fields."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
@@ -275,9 +312,9 @@ export function createTaskerMcpServer(uid: string): McpServer {
   server.registerTool(
     "create_note",
     {
-      title: "Create Note or List",
+      title: "Create Note or Structured List",
       description:
-        "Create a new note (or standalone list) in Tasker AGF. Notes are created with type='note' and processed=true.",
+        "Create a new note or structured list database in Tasker AGF (type='note', processed=true). To import structured records (e.g. medical history, expenses, inventory), pass list_fields to define typed custom columns (text, number, link, image, date), optional list_categories, and list_items with custom_fields keyed by column name.",
       inputSchema: {
         description: z.string().min(1).describe("Note title."),
         details: z.string().nullable().optional().describe("Markdown body of the note."),
@@ -289,7 +326,18 @@ export function createTaskerMcpServer(uid: string): McpServer {
         icon: z.string().nullable().optional(),
         color: z.string().nullable().optional(),
         is_list: z.boolean().optional().describe("Set true to create a structured list note."),
-        list_items: z.array(listItemInputSchema).optional().describe("Optional initial list items (implies is_list=true)."),
+        list_fields: z
+          .array(listFieldInputSchema)
+          .optional()
+          .describe("Optional custom column definitions (implies is_list=true)."),
+        list_categories: z
+          .array(listCategoryInputSchema)
+          .optional()
+          .describe("Optional category definitions with colors/icons (implies is_list=true)."),
+        list_items: z
+          .array(listItemInputSchema)
+          .optional()
+          .describe("Optional initial list rows (implies is_list=true). custom_fields keys can use column names from list_fields."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
@@ -383,14 +431,98 @@ export function createTaskerMcpServer(uid: string): McpServer {
     }
   );
 
-  // ── Lists & List Items ────────────────────────────────────────────────
+  // ── Lists, Custom Columns & List Items ────────────────────────────────
+
+  server.registerTool(
+    "add_list_fields",
+    {
+      title: "Add Custom Columns to a List",
+      description:
+        "Add one or more typed custom columns (list_fields) to an existing list note/task (automatically enables is_list=true). Supported types: text, number, link, image, date.",
+      inputSchema: {
+        list_id: z.string().min(1).describe("The parent task/note ID of the list."),
+        fields: z.array(listFieldInputSchema).min(1).describe("Custom columns to add."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    async ({ list_id, fields }) => {
+      try {
+        const result = await addListFields(uid, list_id, fields);
+        return ok({
+          list_id: result.item.id,
+          list_name: result.item.description,
+          added: result.added,
+          list_fields: result.item.list_fields ?? [],
+        });
+      } catch (err) {
+        return fail(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "update_list_field",
+    {
+      title: "Update Custom Column on a List",
+      description:
+        "Rename, change type, or reorder an existing custom column on a list (matches column by ID or name).",
+      inputSchema: {
+        list_id: z.string().min(1).describe("The parent list task/note ID."),
+        field: z.string().min(1).describe("Existing column ID or name."),
+        name: z.string().min(1).optional().describe("New column name."),
+        type: listFieldTypeEnum.optional().describe("New column type."),
+        order: z.number().int().min(0).optional().describe("New display order index."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ list_id, field, ...patch }) => {
+      try {
+        const result = await updateListField(uid, list_id, field, patch);
+        return ok({
+          list_id: result.item.id,
+          list_name: result.item.description,
+          updated_field: result.updated_field,
+          list_fields: result.item.list_fields ?? [],
+        });
+      } catch (err) {
+        return fail(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "remove_list_field",
+    {
+      title: "Remove Custom Column from a List",
+      description:
+        "Delete a custom column definition from a list and clear its values from all rows (matches column by ID or name).",
+      inputSchema: {
+        list_id: z.string().min(1).describe("The parent list task/note ID."),
+        field: z.string().min(1).describe("Column ID or name to remove."),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    async ({ list_id, field }) => {
+      try {
+        const result = await removeListField(uid, list_id, field);
+        return ok({
+          list_id: result.item.id,
+          list_name: result.item.description,
+          removed: result.removed,
+          remaining_fields: result.item.list_fields ?? [],
+        });
+      } catch (err) {
+        return fail(err);
+      }
+    }
+  );
 
   server.registerTool(
     "add_list_items",
     {
       title: "Add Items to a List",
       description:
-        "Append one or more items to an existing list (a task or note with is_list=true; automatically enables is_list if not yet set).",
+        "Append one or more rows to an existing list (automatically enables is_list if not yet set). custom_fields accepts keys by column name (case-insensitive) or column ID, and values are validated/normalized by column type.",
       inputSchema: {
         list_id: z.string().min(1).describe("The parent task/note ID of the list."),
         items: z
@@ -400,7 +532,10 @@ export function createTaskerMcpServer(uid: string): McpServer {
               details: z.string().nullable().optional(),
               category: z.string().nullable().optional().describe("Category name or ID (auto-created if new)."),
               status: z.enum(["Open", "Done"]).optional().default("Open"),
-              custom_fields: z.record(z.union([z.string(), z.number(), z.null()])).optional(),
+              custom_fields: z
+                .record(z.union([z.string(), z.number(), z.null()]))
+                .optional()
+                .describe("Custom column values keyed by column name (case-insensitive) or column ID."),
             })
           )
           .min(1),
@@ -428,7 +563,7 @@ export function createTaskerMcpServer(uid: string): McpServer {
     {
       title: "Update List Item",
       description:
-        "Update a single item inside a list (toggle Open/Done, edit description, details, category, or custom_fields). Matches list item by ID or exact description.",
+        "Update a single row inside a list (toggle Open/Done, edit description, details, category, or merge custom_fields keyed by column name or ID). Set a custom_fields key to null to clear that column, or pass custom_fields=null to clear all columns on the row.",
       inputSchema: {
         list_id: z.string().min(1).describe("The parent list task/note ID."),
         list_item: z.string().min(1).describe("The list item's ID or exact description."),
@@ -436,7 +571,11 @@ export function createTaskerMcpServer(uid: string): McpServer {
         status: z.enum(["Open", "Done"]).optional(),
         details: z.string().nullable().optional(),
         category: z.string().nullable().optional(),
-        custom_fields: z.record(z.union([z.string(), z.number(), z.null()])).nullable().optional(),
+        custom_fields: z
+          .record(z.union([z.string(), z.number(), z.null()]))
+          .nullable()
+          .optional()
+          .describe("Partial custom column updates keyed by column name or ID (merged with existing values)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },

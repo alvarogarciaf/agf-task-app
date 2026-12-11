@@ -9,6 +9,8 @@ import type {
   AppObject,
   Context,
   ListCategory,
+  ListField,
+  ListFieldType,
   ListItem,
   ObjectType,
   Person,
@@ -19,6 +21,11 @@ import type {
   UrgencyLevel,
 } from "@/lib/types";
 import { isTaskHiddenOnlyByShowOn } from "@/lib/show-on-filter";
+import {
+  cleanCustomFields,
+  reconcileItemLinkPreviews,
+  sanitizeCustomFieldValue,
+} from "@/lib/list-field-utils";
 
 function isTaskForTodaySection(
   task: { status: string; action_date?: string | null },
@@ -420,6 +427,38 @@ export async function getItemById(uid: string, id: string): Promise<EnrichedItem
 
 // ── Create / Update / Delete Tasks & Notes ──────────────────────────────
 
+function resolveCustomFieldsInput(
+  rawMap: Record<string, string | number | null> | null | undefined,
+  listFields: ListField[],
+  existingCustomFields?: Record<string, string | number | null> | null,
+  merge: boolean = false
+): Record<string, string | number | null> | null {
+  if (rawMap === null) return null;
+  if (rawMap === undefined) return merge ? (existingCustomFields ?? null) : null;
+
+  const allowedFieldIds = new Set(listFields.map((f) => f.id));
+  const next: Record<string, string | number | null> =
+    merge && existingCustomFields ? { ...existingCustomFields } : {};
+
+  for (const [key, rawVal] of Object.entries(rawMap)) {
+    const trimmedKey = key.trim();
+    const field =
+      listFields.find((f) => f.id === trimmedKey) ||
+      listFields.find((f) => f.name.toLowerCase() === trimmedKey.toLowerCase());
+    if (!field) {
+      const available = listFields.map((f) => `${f.name} (${f.type}, id=${f.id})`).join(", ");
+      throw new Error(
+        `Unknown custom column "${key}". Defined columns on this list: ${
+          available || "none (define columns via list_fields or add_list_fields first)"
+        }`
+      );
+    }
+    next[field.id] = sanitizeCustomFieldValue(field.type, rawVal);
+  }
+
+  return cleanCustomFields(next, allowedFieldIds);
+}
+
 export interface CreateItemInput {
   type?: ObjectType;
   description: string;
@@ -436,11 +475,21 @@ export interface CreateItemInput {
   icon?: string | null;
   color?: string | null;
   is_list?: boolean;
+  list_fields?: Array<{
+    name: string;
+    type: ListFieldType;
+  }>;
+  list_categories?: Array<{
+    name: string;
+    color?: string | null;
+    icon?: string | null;
+  }>;
   list_items?: Array<{
     description: string;
     details?: string | null;
     category?: string | null;
     status?: "Open" | "Done";
+    custom_fields?: Record<string, string | number | null>;
   }>;
 }
 
@@ -475,12 +524,48 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
   const nowIso = new Date(nowMs).toISOString();
   const id = randomUUID();
 
-  const isList = input.is_list ?? (input.list_items && input.list_items.length > 0 ? true : null);
+  const hasListData =
+    (input.list_items && input.list_items.length > 0) ||
+    (input.list_fields && input.list_fields.length > 0) ||
+    (input.list_categories && input.list_categories.length > 0);
+  const isList = input.is_list ?? (hasListData ? true : null);
   let listItems: ListItem[] | null = null;
   let listCategories: ListCategory[] | null = null;
+  let listFields: ListField[] | null = null;
 
   if (isList) {
+    // 1. Build custom column definitions
+    const builtFields: ListField[] = [];
+    const seenFieldNames = new Set<string>();
+    for (const f of input.list_fields || []) {
+      const name = f.name.trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenFieldNames.has(key)) continue;
+      seenFieldNames.add(key);
+      builtFields.push({
+        id: randomUUID(),
+        name,
+        type: f.type,
+        order: builtFields.length,
+      });
+    }
+    listFields = builtFields;
+
+    // 2. Seed explicit categories first (preserving optional color/icon)
     const categoryMap = new Map<string, ListCategory>();
+    for (const c of input.list_categories || []) {
+      const name = c.name.trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (categoryMap.has(key)) continue;
+      const cat: ListCategory = { id: randomUUID(), name };
+      if (c.color) cat.color = c.color;
+      if (c.icon) cat.icon = c.icon;
+      categoryMap.set(key, cat);
+    }
+
+    // 3. Build list items and resolve categories + custom column values by name or ID
     listItems = (input.list_items || []).map((li, idx) => {
       let categoryId: string | null = null;
       let categoryName: string | null = null;
@@ -494,16 +579,17 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
         categoryId = cat.id;
         categoryName = cat.name;
       }
+      const customFields = resolveCustomFieldsInput(li.custom_fields, builtFields);
       return {
         id: randomUUID(),
-        description: li.description,
+        description: li.description.trim(),
         status: li.status ?? "Open",
         order: idx,
         date_created: nowIso,
         category_id: categoryId,
         category: categoryName,
         details: li.details ?? null,
-        custom_fields: null,
+        custom_fields: customFields,
         link_previews: null,
       };
     });
@@ -535,7 +621,7 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
     is_list: isList,
     list_items: listItems,
     list_categories: listCategories,
-    list_fields: isList ? [] : null,
+    list_fields: isList ? listFields : null,
     is_public: false,
     public_id: null,
   };
@@ -635,6 +721,169 @@ export async function deleteItem(uid: string, id: string): Promise<{ deleted: tr
   return { deleted: true, id };
 }
 
+// ── List Column (Custom Field) Operations ───────────────────────────────
+
+export async function addListFields(
+  uid: string,
+  taskId: string,
+  fieldsToAdd: Array<{ name: string; type: ListFieldType }>
+): Promise<{ item: EnrichedItem; added: ListField[] }> {
+  const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
+  if (!raw) throw new Error(`List not found: ${taskId}`);
+  const existing = stripReplicationMeta<AppObject>(taskId, raw);
+
+  const listFields: ListField[] = Array.isArray(existing.list_fields)
+    ? [...existing.list_fields]
+    : [];
+  let nextOrder = listFields.reduce((max, f) => Math.max(max, f.order ?? -1), -1) + 1;
+  const added: ListField[] = [];
+
+  for (const entry of fieldsToAdd) {
+    const name = entry.name.trim();
+    if (!name) continue;
+    const duplicate = listFields.find((f) => f.name.toLowerCase() === name.toLowerCase());
+    if (duplicate) {
+      throw new Error(
+        `A column named "${duplicate.name}" already exists on "${existing.description}" (id=${duplicate.id}, type=${duplicate.type}).`
+      );
+    }
+    const newField: ListField = {
+      id: randomUUID(),
+      name,
+      type: entry.type,
+      order: nextOrder++,
+    };
+    listFields.push(newField);
+    added.push(newField);
+  }
+
+  const updated: AppObject = {
+    ...existing,
+    is_list: true,
+    list_fields: listFields,
+    list_items: existing.list_items ?? [],
+    list_categories: existing.list_categories ?? [],
+    updated_at: Date.now(),
+  };
+
+  await writeRxDoc(uid, "tasks", taskId, updated as unknown as Record<string, unknown>, false);
+  return { item: enrichItem(updated, refs), added };
+}
+
+export async function updateListField(
+  uid: string,
+  taskId: string,
+  fieldIdOrName: string,
+  patch: { name?: string; type?: ListFieldType; order?: number }
+): Promise<{ item: EnrichedItem; updated_field: ListField }> {
+  const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
+  if (!raw) throw new Error(`List not found: ${taskId}`);
+  const existing = stripReplicationMeta<AppObject>(taskId, raw);
+
+  const listFields: ListField[] = Array.isArray(existing.list_fields)
+    ? existing.list_fields.map((f) => ({ ...f }))
+    : [];
+  const needle = fieldIdOrName.trim();
+  const idx = listFields.findIndex(
+    (f) => f.id === needle || f.name.toLowerCase() === needle.toLowerCase()
+  );
+  if (idx === -1) {
+    const available = listFields.map((f) => `${f.name} (${f.id})`).join(", ");
+    throw new Error(
+      `Column "${fieldIdOrName}" not found on "${existing.description}". Available: ${available || "none"}`
+    );
+  }
+
+  const target = listFields[idx];
+  const prevType = target.type;
+  if (patch.name !== undefined) {
+    const trimmed = patch.name.trim();
+    if (!trimmed) throw new Error("Column name cannot be empty.");
+    const conflict = listFields.find(
+      (f, i) => i !== idx && f.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (conflict) throw new Error(`Column name "${trimmed}" already exists.`);
+    target.name = trimmed;
+  }
+  if (patch.type !== undefined) target.type = patch.type;
+  if (patch.order !== undefined) target.order = patch.order;
+
+  // If the field type changed, re-sanitize existing item values for this column
+  let listItems = Array.isArray(existing.list_items) ? existing.list_items : [];
+  if (patch.type !== undefined && patch.type !== prevType) {
+    const allowedFieldIds = new Set(listFields.map((f) => f.id));
+    listItems = listItems.map((li) => {
+      if (!li.custom_fields || !(target.id in li.custom_fields)) return li;
+      const nextCf = {
+        ...li.custom_fields,
+        [target.id]: sanitizeCustomFieldValue(target.type, li.custom_fields[target.id]),
+      };
+      const cleaned = cleanCustomFields(nextCf, allowedFieldIds);
+      return {
+        ...li,
+        custom_fields: cleaned,
+        link_previews: reconcileItemLinkPreviews(li, cleaned, listFields),
+      };
+    });
+  }
+
+  listFields.sort((a, b) => a.order - b.order);
+
+  const updated: AppObject = {
+    ...existing,
+    list_fields: listFields,
+    list_items: listItems,
+    updated_at: Date.now(),
+  };
+
+  await writeRxDoc(uid, "tasks", taskId, updated as unknown as Record<string, unknown>, false);
+  return { item: enrichItem(updated, refs), updated_field: target };
+}
+
+export async function removeListField(
+  uid: string,
+  taskId: string,
+  fieldIdOrName: string
+): Promise<{ item: EnrichedItem; removed: ListField }> {
+  const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
+  if (!raw) throw new Error(`List not found: ${taskId}`);
+  const existing = stripReplicationMeta<AppObject>(taskId, raw);
+
+  const listFields: ListField[] = Array.isArray(existing.list_fields)
+    ? [...existing.list_fields]
+    : [];
+  const needle = fieldIdOrName.trim();
+  const idx = listFields.findIndex(
+    (f) => f.id === needle || f.name.toLowerCase() === needle.toLowerCase()
+  );
+  if (idx === -1) {
+    throw new Error(`Column "${fieldIdOrName}" not found on "${existing.description}".`);
+  }
+
+  const [removed] = listFields.splice(idx, 1);
+  const allowedFieldIds = new Set(listFields.map((f) => f.id));
+
+  const listItems = (Array.isArray(existing.list_items) ? existing.list_items : []).map((li) => {
+    const cleanedCf = cleanCustomFields(li.custom_fields, allowedFieldIds);
+    const cleanedLp = reconcileItemLinkPreviews(li, cleanedCf, listFields);
+    return {
+      ...li,
+      custom_fields: cleanedCf,
+      link_previews: cleanedLp,
+    };
+  });
+
+  const updated: AppObject = {
+    ...existing,
+    list_fields: listFields,
+    list_items: listItems,
+    updated_at: Date.now(),
+  };
+
+  await writeRxDoc(uid, "tasks", taskId, updated as unknown as Record<string, unknown>, false);
+  return { item: enrichItem(updated, refs), removed };
+}
+
 // ── List Item Operations ────────────────────────────────────────────────
 
 export async function addListItems(
@@ -655,6 +904,9 @@ export async function addListItems(
   const listItems: ListItem[] = Array.isArray(existing.list_items) ? [...existing.list_items] : [];
   const listCategories: ListCategory[] = Array.isArray(existing.list_categories)
     ? [...existing.list_categories]
+    : [];
+  const listFields: ListField[] = Array.isArray(existing.list_fields)
+    ? [...existing.list_fields]
     : [];
 
   let nextOrder = listItems.reduce((max, li) => Math.max(max, li.order ?? -1), -1) + 1;
@@ -677,6 +929,8 @@ export async function addListItems(
       categoryName = found.name;
     }
 
+    const resolvedCustomFields = resolveCustomFieldsInput(entry.custom_fields, listFields);
+
     const newListItem: ListItem = {
       id: randomUUID(),
       description: entry.description.trim(),
@@ -686,7 +940,7 @@ export async function addListItems(
       category_id: categoryId,
       category: categoryName,
       details: entry.details ?? null,
-      custom_fields: entry.custom_fields ?? null,
+      custom_fields: resolvedCustomFields,
       link_previews: null,
     };
     listItems.push(newListItem);
@@ -698,7 +952,7 @@ export async function addListItems(
     is_list: true,
     list_items: listItems,
     list_categories: listCategories,
-    list_fields: existing.list_fields ?? [],
+    list_fields: listFields,
     updated_at: Date.now(),
   };
 
@@ -726,6 +980,9 @@ export async function updateListItem(
   const listCategories: ListCategory[] = Array.isArray(existing.list_categories)
     ? [...existing.list_categories]
     : [];
+  const listFields: ListField[] = Array.isArray(existing.list_fields)
+    ? [...existing.list_fields]
+    : [];
 
   const needle = listItemIdOrDescription.trim();
   let idx = listItems.findIndex((li) => li.id === needle);
@@ -741,7 +998,16 @@ export async function updateListItem(
   if (patch.description !== undefined) target.description = patch.description.trim();
   if (patch.status !== undefined) target.status = patch.status;
   if (patch.details !== undefined) target.details = patch.details;
-  if (patch.custom_fields !== undefined) target.custom_fields = patch.custom_fields;
+  if (patch.custom_fields !== undefined) {
+    const resolvedCf = resolveCustomFieldsInput(
+      patch.custom_fields,
+      listFields,
+      target.custom_fields,
+      true
+    );
+    target.custom_fields = resolvedCf;
+    target.link_previews = reconcileItemLinkPreviews(target, resolvedCf, listFields);
+  }
 
   if (patch.category !== undefined) {
     if (patch.category === null || !patch.category.trim()) {
