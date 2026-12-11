@@ -3,7 +3,7 @@ import type { Task, Project, Person, Context } from '../types';
 
 export const taskSchemaLiteral = {
   title: 'task schema',
-  version: 19,
+  version: 20,
   description: 'describes a task or note (unified object)',
   primaryKey: 'id',
   type: 'object',
@@ -53,7 +53,12 @@ export const taskSchemaLiteral = {
           custom_fields: {
             type: ['object', 'null'],
             additionalProperties: {
-              type: ['string', 'number', 'null'],
+              anyOf: [
+                { type: 'string' },
+                { type: 'number' },
+                { type: 'null' },
+                { type: 'array', items: { type: 'string' } },
+              ],
             },
           },
           link_previews: {
@@ -95,10 +100,24 @@ export const taskSchemaLiteral = {
       items: {
         type: 'object',
         properties: {
-          id:    { type: 'string' },
-          name:  { type: 'string' },
-          type:  { type: 'string', enum: ['text', 'number', 'link', 'image', 'date'] },
-          order: { type: 'number' },
+          id:       { type: 'string' },
+          name:     { type: 'string' },
+          type:     { type: 'string', enum: ['text', 'number', 'link', 'image', 'date', 'select'] },
+          order:    { type: 'number' },
+          multiple: { type: ['boolean', 'null'] },
+          options: {
+            type: ['array', 'null'],
+            items: {
+              type: 'object',
+              properties: {
+                id:    { type: 'string' },
+                name:  { type: 'string' },
+                color: { type: ['string', 'null'] },
+                icon:  { type: ['string', 'null'] },
+              },
+              required: ['id', 'name'],
+            },
+          },
         },
         required: ['id', 'name', 'type', 'order'],
       },

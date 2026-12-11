@@ -22,7 +22,6 @@ import {
   ArrowUpRight,
   Calendar,
   Check,
-  Circle,
   Columns3,
   ExternalLink,
   GripVertical,
@@ -33,7 +32,6 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
-  Tag,
   Trash2,
   X,
 } from "lucide-react"
@@ -47,17 +45,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command"
 import { useDynamicTableColumns, type DynamicColumnSpec } from "@/hooks/use-table-columns"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { ICON_OPTIONS } from "@/lib/constants"
 import { cn } from "@/lib/utils"
 import {
   compareListItems,
@@ -70,12 +59,24 @@ import {
   isCustomColumnKey,
   makeCustomColumnKey,
   normalizeDateValue,
+  resolveSelectOptions,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils"
-import { FieldTypeIcon, ImageFieldInput, ImageThumbnail } from "@/components/list-field-inputs"
-import type { ListCategory, ListField, ListItem } from "@/lib/types"
+import {
+  FieldTypeIcon,
+  ImageFieldInput,
+  ImageThumbnail,
+  SelectFieldCombobox,
+  SelectOptionIcon,
+} from "@/components/list-field-inputs"
+import type {
+  ListField,
+  ListFieldValue,
+  ListItem,
+  ListSelectOption,
+} from "@/lib/types"
 
-type BuiltInColumnKey = "status" | "description" | "category" | "details" | "date_created"
+type BuiltInColumnKey = "status" | "description" | "details" | "date_created"
 
 interface BuiltInColumnDef {
   key: BuiltInColumnKey
@@ -86,7 +87,6 @@ interface BuiltInColumnDef {
 const BUILTIN_COLUMNS: BuiltInColumnDef[] = [
   { key: "status", label: "Status", defaultVisible: true },
   { key: "description", label: "Item", defaultVisible: true },
-  { key: "category", label: "Category", defaultVisible: true },
   { key: "details", label: "Details", defaultVisible: false },
   { key: "date_created", label: "Created", defaultVisible: false },
 ]
@@ -177,36 +177,6 @@ function InlineCellTextInput({
   )
 }
 
-function CategoryBadge({
-  categoryName,
-  categoryDef,
-}: {
-  categoryName: string
-  categoryDef?: ListCategory
-}) {
-  const CatIcon = categoryDef?.icon
-    ? ICON_OPTIONS.find((o) => o.name === categoryDef.icon)?.icon || Tag
-    : Tag
-
-  return (
-    <span
-      className="inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium"
-      style={{
-        color: categoryDef?.color || "var(--foreground)",
-        borderColor: categoryDef?.color
-          ? `color-mix(in oklch, ${categoryDef.color} 35%, transparent)`
-          : "var(--border)",
-        backgroundColor: categoryDef?.color
-          ? `color-mix(in oklch, ${categoryDef.color} 12%, transparent)`
-          : "var(--muted)",
-      }}
-    >
-      <CatIcon className="h-3 w-3 shrink-0" />
-      <span className="truncate">{categoryName}</span>
-    </span>
-  )
-}
-
 function SortableTableRow({
   item,
   canDrag,
@@ -273,18 +243,17 @@ export function ListTableView({
   listId,
   items,
   allItemsCount,
-  categories,
   fields,
   filter,
-  isGrouped,
+  groupByField,
   atLimit,
   onToggleStatus,
   onDeleteItem,
   onEditItem,
   onAddItem,
   onUpdateItem,
-  onSelectCategory,
   onUpdateCustomField,
+  onCreateAndSelectOption,
   onReorderItems,
   onOpenAddField,
   onOpenFieldsManager,
@@ -293,27 +262,30 @@ export function ListTableView({
   listId?: string
   items: ListItem[]
   allItemsCount: number
-  categories: ListCategory[]
   fields: ListField[]
   filter: "all" | "open" | "done"
-  isGrouped: boolean
+  groupByField: ListField | null
   atLimit: boolean
   onToggleStatus: (id: string) => void
   onDeleteItem: (id: string) => void
   onEditItem: (item: ListItem) => void
-  onAddItem: (categoryId: string | null) => void
+  onAddItem: (initialFieldValues?: Record<string, ListFieldValue>) => void
   onUpdateItem: (id: string, patch: Partial<ListItem>) => void
-  onSelectCategory: (
-    itemId: string,
-    categoryId: string | null,
-    newCategoryName?: string | null,
-  ) => void
   onUpdateCustomField: (
     itemId: string,
     fieldId: string,
-    value: string | number | null,
+    value: ListFieldValue,
   ) => void
-  onReorderItems: (activeId: string, overId: string, targetCategoryId?: string | null) => void
+  onCreateAndSelectOption: (
+    itemId: string,
+    fieldId: string,
+    optionName: string,
+  ) => void
+  onReorderItems: (
+    activeId: string,
+    overId: string,
+    targetGroupOptionId?: string | null,
+  ) => void
   onOpenAddField: () => void
   onOpenFieldsManager: () => void
   onPreviewImage: (url: string, title?: string) => void
@@ -381,7 +353,6 @@ export function ListTableView({
     column: string
   } | null>(null)
   const [openPopoverCell, setOpenPopoverCell] = useState<string | null>(null)
-  const [categorySearch, setCategorySearch] = useState("")
   const cellRefs = useRef<Record<string, HTMLTableCellElement | null>>({})
 
   const getColumnLabel = useCallback(
@@ -403,11 +374,18 @@ export function ListTableView({
     [fieldMap],
   )
 
+  const isPopoverColumn = useCallback(
+    (key: string): boolean => {
+      const f = getColumnField(key)
+      return f?.type === "image" || f?.type === "select"
+    },
+    [getColumnField],
+  )
+
   const getHeaderClass = useCallback(
     (key: string): string => {
       if (key === "status") return "w-14"
       if (key === "description") return "min-w-[200px]"
-      if (key === "category") return "min-w-[140px]"
       if (key === "details") return "min-w-[200px]"
       if (key === "date_created") return "w-24"
       const field = getColumnField(key)
@@ -415,23 +393,10 @@ export function ListTableView({
       if (field.type === "number") return "min-w-[100px]"
       if (field.type === "image") return "min-w-[96px]"
       if (field.type === "date") return "min-w-[120px]"
+      if (field.type === "select") return field.multiple ? "min-w-[180px]" : "min-w-[140px]"
       return "min-w-[140px]"
     },
     [getColumnField],
-  )
-
-  const getCategoryDef = useCallback(
-    (item: ListItem): ListCategory | undefined => {
-      if (item.category_id) {
-        const found = categories.find((c) => c.id === item.category_id)
-        if (found) return found
-      }
-      if (item.category) {
-        return categories.find((c) => c.name === item.category || c.id === item.category)
-      }
-      return undefined
-    },
-    [categories],
   )
 
   const sortedItems = useMemo(() => {
@@ -444,37 +409,51 @@ export function ListTableView({
         b,
         sortConfig.key,
         sortConfig.direction,
-        categories,
         sortedFields,
       ),
     )
-  }, [items, sortConfig, categories, sortedFields])
+  }, [items, sortConfig, sortedFields])
 
   const groupedItems = useMemo(() => {
-    if (!isGrouped) return null
+    if (!groupByField) return null
+    const options = groupByField.options ?? []
+    const optionIndexMap = new Map<string, number>()
+    const optionDefMap = new Map<string, ListSelectOption>()
+    options.forEach((opt, idx) => {
+      optionIndexMap.set(opt.id, idx)
+      optionDefMap.set(opt.id, opt)
+    })
+
     const groups: Record<string, ListItem[]> = {}
     for (const item of sortedItems) {
-      const catDef = getCategoryDef(item)
-      const gid = catDef ? catDef.id : "none"
+      const opt = resolveSelectOptions(
+        groupByField,
+        item.custom_fields?.[groupByField.id],
+      )[0]
+      const gid = opt ? opt.id : "none"
       if (!groups[gid]) groups[gid] = []
       groups[gid].push(item)
     }
+
     return Object.entries(groups)
       .map(([gid, groupItems]) => {
-        const cat = categories.find((c) => c.id === gid)
+        const opt = optionDefMap.get(gid)
         return {
           id: gid,
-          name: cat ? cat.name : "No Category",
-          catDef: cat,
+          name: opt ? opt.name : `No ${groupByField.name}`,
+          optDef: opt,
           items: groupItems,
         }
       })
       .sort((a, b) => {
         if (a.id === "none") return 1
         if (b.id === "none") return -1
+        const idxA = optionIndexMap.get(a.id) ?? Number.MAX_SAFE_INTEGER
+        const idxB = optionIndexMap.get(b.id) ?? Number.MAX_SAFE_INTEGER
+        if (idxA !== idxB) return idxA - idxB
         return a.name.localeCompare(b.name)
       })
-  }, [isGrouped, sortedItems, categories, getCategoryDef])
+  }, [groupByField, sortedItems])
 
   const flatOrderedItems = useMemo(() => {
     if (!groupedItems) return sortedItems
@@ -539,7 +518,7 @@ export function ListTableView({
         const nextCol = editableCols[nextColIdx]
         setSelectedCell({ itemId: nextItemId, column: nextCol })
         if (startEditing) {
-          if (nextCol === "category" || getColumnField(nextCol)?.type === "image") {
+          if (isPopoverColumn(nextCol)) {
             setEditingCell(null)
             setOpenPopoverCell(`${nextItemId}:${nextCol}`)
           } else if (nextCol !== "status") {
@@ -556,7 +535,7 @@ export function ListTableView({
         setEditingCell(null)
       }
     },
-    [visibleColumns, flatOrderedItems, getColumnField],
+    [visibleColumns, flatOrderedItems, isPopoverColumn],
   )
 
   const sensors = useSensors(
@@ -573,15 +552,18 @@ export function ListTableView({
     if (!over || active.id === over.id) return
     const activeId = String(active.id)
     const overId = String(over.id)
-    let targetCategoryId: string | null | undefined = undefined
-    if (isGrouped) {
+    let targetGroupOptionId: string | null | undefined = undefined
+    if (groupByField) {
       const overItem = items.find((i) => i.id === overId)
       if (overItem) {
-        const catDef = getCategoryDef(overItem)
-        targetCategoryId = catDef ? catDef.id : null
+        const opt = resolveSelectOptions(
+          groupByField,
+          overItem.custom_fields?.[groupByField.id],
+        )[0]
+        targetGroupOptionId = opt ? opt.id : null
       }
     }
-    onReorderItems(activeId, overId, targetCategoryId)
+    onReorderItems(activeId, overId, targetGroupOptionId)
   }
 
   const startEditingCell = (itemId: string, key: string) => {
@@ -591,9 +573,8 @@ export function ListTableView({
       onToggleStatus(itemId)
       return
     }
-    if (key === "category" || getColumnField(key)?.type === "image") {
+    if (isPopoverColumn(key)) {
       setEditingCell(null)
-      setCategorySearch("")
       setOpenPopoverCell(`${itemId}:${key}`)
       return
     }
@@ -603,8 +584,6 @@ export function ListTableView({
   const clearCellValue = (item: ListItem, key: string) => {
     if (key === "details") {
       onUpdateItem(item.id, { details: null })
-    } else if (key === "category") {
-      onSelectCategory(item.id, null, null)
     } else if (isCustomColumnKey(key)) {
       onUpdateCustomField(item.id, getCustomFieldId(key), null)
     }
@@ -612,7 +591,6 @@ export function ListTableView({
 
   const renderCellContent = (item: ListItem, key: string) => {
     const isDone = item.status === "Done"
-    const catDef = getCategoryDef(item)
     const cellPopoverKey = `${item.id}:${key}`
     const isPopoverOpen = openPopoverCell === cellPopoverKey
 
@@ -684,139 +662,6 @@ export function ListTableView({
       )
     }
 
-    if (key === "category") {
-      const catName = catDef?.name || item.category || null
-      return (
-        <Popover
-          open={isPopoverOpen}
-          onOpenChange={(open) => {
-            setOpenPopoverCell(open ? cellPopoverKey : null)
-            if (open) setCategorySearch("")
-          }}
-        >
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                setSelectedCell({ itemId: item.id, column: key })
-              }}
-              className="flex max-w-full items-center text-left focus:outline-none"
-            >
-              {catName ? (
-                <CategoryBadge categoryName={catName} categoryDef={catDef} />
-              ) : (
-                <span className="rounded px-1.5 py-0.5 text-xs text-muted-foreground/50 hover:bg-muted hover:text-muted-foreground">
-                  —
-                </span>
-              )}
-            </button>
-          </PopoverTrigger>
-          <PopoverContent className="w-56 p-0" align="start">
-            <Command>
-              <CommandInput
-                placeholder="Search or create..."
-                value={categorySearch}
-                onValueChange={setCategorySearch}
-              />
-              <CommandList>
-                <CommandEmpty>
-                  {categorySearch.trim() ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectCategory(item.id, null, categorySearch.trim())
-                        setOpenPopoverCell(null)
-                      }}
-                      className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm hover:bg-muted"
-                    >
-                      <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-                      Create &ldquo;{categorySearch.trim()}&rdquo;
-                    </button>
-                  ) : (
-                    <span className="block px-2 py-1.5 text-xs text-muted-foreground">
-                      No categories
-                    </span>
-                  )}
-                </CommandEmpty>
-                <CommandGroup>
-                  <CommandItem
-                    value="__none__"
-                    onSelect={() => {
-                      onSelectCategory(item.id, null, null)
-                      setOpenPopoverCell(null)
-                    }}
-                    className="flex items-center gap-2 text-muted-foreground"
-                  >
-                    <Circle className="h-3 w-3 opacity-40" />
-                    None (No Category)
-                    <Check
-                      className={cn(
-                        "ml-auto h-4 w-4",
-                        !catDef && !item.category ? "opacity-100" : "opacity-0",
-                      )}
-                    />
-                  </CommandItem>
-                  {categories.map((c) => {
-                    const CatIcon = c.icon
-                      ? ICON_OPTIONS.find((o) => o.name === c.icon)?.icon || Tag
-                      : Tag
-                    const selected = catDef?.id === c.id
-                    return (
-                      <CommandItem
-                        key={c.id}
-                        value={c.name}
-                        onSelect={() => {
-                          onSelectCategory(item.id, c.id, null)
-                          setOpenPopoverCell(null)
-                        }}
-                        className="flex items-center gap-2"
-                      >
-                        <div
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border"
-                          style={{
-                            color: c.color || "var(--muted-foreground)",
-                            borderColor: c.color || "var(--border)",
-                            backgroundColor: c.color
-                              ? `color-mix(in oklch, ${c.color} 10%, transparent)`
-                              : "var(--muted)",
-                          }}
-                        >
-                          <CatIcon className="h-3 w-3" />
-                        </div>
-                        <span className="truncate">{c.name}</span>
-                        <Check
-                          className={cn(
-                            "ml-auto h-4 w-4",
-                            selected ? "opacity-100" : "opacity-0",
-                          )}
-                        />
-                      </CommandItem>
-                    )
-                  })}
-                  {categorySearch.trim() &&
-                    !categories.some(
-                      (c) => c.name.toLowerCase() === categorySearch.trim().toLowerCase(),
-                    ) && (
-                      <CommandItem
-                        value={categorySearch.trim()}
-                        onSelect={() => {
-                          onSelectCategory(item.id, null, categorySearch.trim())
-                          setOpenPopoverCell(null)
-                        }}
-                      >
-                        <Plus className="mr-2 h-4 w-4 text-muted-foreground" />
-                        Create &ldquo;{categorySearch.trim()}&rdquo;
-                      </CommandItem>
-                    )}
-                </CommandGroup>
-              </CommandList>
-            </Command>
-          </PopoverContent>
-        </Popover>
-      )
-    }
-
     if (key === "date_created") {
       const d = new Date(item.date_created)
       return (
@@ -832,10 +677,28 @@ export function ListTableView({
     if (isCustomColumnKey(key)) {
       const field = getColumnField(key)
       if (!field) return <EmptyCell />
-      const rawVal = sanitizeCustomFieldValue(field.type, item.custom_fields?.[field.id])
+
+      if (field.type === "select") {
+        return (
+          <SelectFieldCombobox
+            variant="cell"
+            field={field}
+            value={item.custom_fields?.[field.id] ?? null}
+            open={isPopoverOpen}
+            onOpenChange={(open) => setOpenPopoverCell(open ? cellPopoverKey : null)}
+            onTriggerClick={() => setSelectedCell({ itemId: item.id, column: key })}
+            onChange={(nextVal) => onUpdateCustomField(item.id, field.id, nextVal)}
+            onCreateAndSelect={(name) =>
+              onCreateAndSelectOption(item.id, field.id, name)
+            }
+          />
+        )
+      }
+
+      const rawVal = sanitizeCustomFieldValue(field, item.custom_fields?.[field.id])
 
       if (field.type === "text") {
-        return rawVal !== null ? (
+        return rawVal !== null && !Array.isArray(rawVal) ? (
           <span
             className={cn(
               "block max-w-[260px] truncate text-xs text-foreground",
@@ -850,7 +713,7 @@ export function ListTableView({
       }
 
       if (field.type === "number") {
-        return rawVal !== null ? (
+        return rawVal !== null && !Array.isArray(rawVal) ? (
           <span
             className={cn(
               "font-mono text-xs tabular-nums text-foreground",
@@ -865,7 +728,7 @@ export function ListTableView({
       }
 
       if (field.type === "link") {
-        if (rawVal === null) return <EmptyCell />
+        if (rawVal === null || Array.isArray(rawVal)) return <EmptyCell />
         const strVal = String(rawVal)
         const safeHref = getSafeHref(strVal)
         const preview = getMatchingLinkPreview(item, field.id)
@@ -922,7 +785,7 @@ export function ListTableView({
       }
 
       if (field.type === "image") {
-        const strVal = rawVal !== null ? String(rawVal) : null
+        const strVal = rawVal !== null && !Array.isArray(rawVal) ? String(rawVal) : null
         return (
           <div className="group/img flex items-center gap-1.5">
             {strVal && (
@@ -1031,8 +894,9 @@ export function ListTableView({
     if (isCustomColumnKey(key)) {
       const field = getColumnField(key)
       if (!field) return null
-      const currentVal = sanitizeCustomFieldValue(field.type, item.custom_fields?.[field.id])
-      const strVal = currentVal !== null ? String(currentVal) : ""
+      const currentVal = sanitizeCustomFieldValue(field, item.custom_fields?.[field.id])
+      const strVal =
+        currentVal !== null && !Array.isArray(currentVal) ? String(currentVal) : ""
 
       if (field.type === "number") {
         return (
@@ -1132,7 +996,6 @@ export function ListTableView({
             selectedCell?.itemId === item.id && selectedCell?.column === key
           const isEditingThis =
             editingCell?.itemId === item.id && editingCell?.column === key
-          const field = getColumnField(key)
 
           return (
             <td
@@ -1172,11 +1035,7 @@ export function ListTableView({
                   if (key === "status" && e.key === " ") {
                     e.preventDefault()
                     onToggleStatus(item.id)
-                  } else if (
-                    key !== "status" &&
-                    key !== "category" &&
-                    field?.type !== "image"
-                  ) {
+                  } else if (key !== "status" && !isPopoverColumn(key)) {
                     startEditingCell(item.id, key)
                   }
                   return
@@ -1332,6 +1191,7 @@ export function ListTableView({
                       {field && (
                         <FieldTypeIcon
                           type={field.type}
+                          multiple={field.multiple}
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                         />
                       )}
@@ -1359,7 +1219,7 @@ export function ListTableView({
           {filter !== "done" && !atLimit && (
             <button
               type="button"
-              onClick={() => onAddItem(null)}
+              onClick={() => onAddItem()}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -1382,7 +1242,7 @@ export function ListTableView({
           {filter !== "done" && !atLimit && (
             <button
               type="button"
-              onClick={() => onAddItem(null)}
+              onClick={() => onAddItem()}
               className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -1459,6 +1319,7 @@ export function ListTableView({
                           {field && (
                             <FieldTypeIcon
                               type={field.type}
+                              multiple={field.multiple}
                               className="h-3 w-3 shrink-0 opacity-70"
                             />
                           )}
@@ -1491,58 +1352,60 @@ export function ListTableView({
                 strategy={verticalListSortingStrategy}
               >
                 <tbody className="bg-card">
-                  {groupedItems ? (
-                    groupedItems.map((group) => {
-                      const CatIcon = group.catDef?.icon
-                        ? ICON_OPTIONS.find((o) => o.name === group.catDef?.icon)?.icon
-                        : undefined
-                      return (
-                        <React.Fragment key={group.id}>
-                          <tr className="border-b border-border bg-muted/30">
-                            <td colSpan={visibleColumns.length + 1} className="px-3 py-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span
-                                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm"
-                                    style={{
-                                      color: group.catDef?.color || "var(--primary)",
-                                      backgroundColor: group.catDef?.color
-                                        ? `color-mix(in oklch, ${group.catDef.color} 15%, transparent)`
-                                        : undefined,
-                                    }}
-                                  >
-                                    {CatIcon ? (
-                                      <CatIcon className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                                    )}
-                                  </span>
-                                  <span className="text-xs font-semibold text-foreground">
-                                    {group.name}
-                                  </span>
-                                  <span className="font-mono text-xs text-muted-foreground">
-                                    {group.items.length}
-                                  </span>
-                                </div>
-                                {filter !== "done" && !atLimit && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onAddItem(group.id === "none" ? null : group.id)
-                                    }
-                                    className="inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
-                                  >
-                                    <Plus className="h-3 w-3" />
-                                    Add item
-                                  </button>
-                                )}
+                  {groupedItems && groupByField ? (
+                    groupedItems.map((group) => (
+                      <React.Fragment key={group.id}>
+                        <tr className="border-b border-border bg-muted/30">
+                          <td colSpan={visibleColumns.length + 1} className="px-3 py-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm"
+                                  style={{
+                                    color: group.optDef?.color || "var(--primary)",
+                                    backgroundColor: group.optDef?.color
+                                      ? `color-mix(in oklch, ${group.optDef.color} 15%, transparent)`
+                                      : undefined,
+                                  }}
+                                >
+                                  {group.optDef ? (
+                                    <SelectOptionIcon
+                                      name={group.optDef.icon}
+                                      className="h-3.5 w-3.5"
+                                    />
+                                  ) : (
+                                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                                  )}
+                                </span>
+                                <span className="text-xs font-semibold text-foreground">
+                                  {group.name}
+                                </span>
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {group.items.length}
+                                </span>
                               </div>
-                            </td>
-                          </tr>
-                          {group.items.map(renderItemRow)}
-                        </React.Fragment>
-                      )
-                    })
+                              {filter !== "done" && !atLimit && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onAddItem(
+                                      group.id === "none"
+                                        ? undefined
+                                        : { [groupByField.id]: group.id },
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Add item
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                        {group.items.map(renderItemRow)}
+                      </React.Fragment>
+                    ))
                   ) : (
                     flatOrderedItems.map(renderItemRow)
                   )}
@@ -1554,10 +1417,10 @@ export function ListTableView({
       )}
 
       {/* Bottom quick add row */}
-      {!isGrouped && filter !== "done" && !atLimit && sortedItems.length > 0 && (
+      {!groupByField && filter !== "done" && !atLimit && sortedItems.length > 0 && (
         <button
           type="button"
-          onClick={() => onAddItem(null)}
+          onClick={() => onAddItem()}
           className="flex w-full items-center gap-2 border-t border-border/60 px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
         >
           <Plus className="h-3.5 w-3.5" />

@@ -8,10 +8,11 @@ import {
 import type {
   AppObject,
   Context,
-  ListCategory,
   ListField,
   ListFieldType,
+  ListFieldValue,
   ListItem,
+  ListSelectOption,
   ObjectType,
   Person,
   Project,
@@ -23,6 +24,9 @@ import type {
 import { isTaskHiddenOnlyByShowOn } from "@/lib/show-on-filter";
 import {
   cleanCustomFields,
+  convertSelectFieldValues,
+  getNextSelectOptionColor,
+  migrateLegacyListData,
   reconcileItemLinkPreviews,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils";
@@ -239,9 +243,29 @@ export function enrichItem(item: AppObject, refs: WorkspaceRefs): EnrichedItem {
     .map((tid) => refs.tags.find((t) => t.id === tid)?.name)
     .filter((n): n is string => Boolean(n));
 
+  let normalizedListFields = item.list_fields ?? null;
+  let normalizedListItems = item.list_items ?? null;
+  let normalizedListCategories = item.list_categories ?? null;
+
+  if (item.is_list) {
+    const migrated = migrateLegacyListData({
+      list_fields: item.list_fields,
+      list_items: item.list_items,
+      list_categories: item.list_categories,
+    });
+    if (migrated.changed) {
+      normalizedListFields = migrated.list_fields;
+      normalizedListItems = migrated.list_items;
+      normalizedListCategories = null;
+    }
+  }
+
   return {
     ...item,
     type: item.type ?? "task",
+    list_fields: normalizedListFields,
+    list_items: normalizedListItems,
+    list_categories: normalizedListCategories,
     project_name: project?.name ?? null,
     person_name: person?.name ?? null,
     urgency_name: urgency?.name ?? null,
@@ -427,17 +451,133 @@ export async function getItemById(uid: string, id: string): Promise<EnrichedItem
 
 // ── Create / Update / Delete Tasks & Notes ──────────────────────────────
 
-function resolveCustomFieldsInput(
-  rawMap: Record<string, string | number | null> | null | undefined,
+export interface SelectOptionInput {
+  id?: string;
+  name: string;
+  color?: string | null;
+  icon?: string | null;
+}
+
+export interface ListFieldInput {
+  name: string;
+  type: ListFieldType;
+  multiple?: boolean;
+  options?: SelectOptionInput[];
+}
+
+function buildSelectOptions(
+  inputs: SelectOptionInput[] | undefined,
+  existing: ListSelectOption[] = []
+): ListSelectOption[] {
+  if (!inputs) return existing;
+  const out: ListSelectOption[] = [];
+  const seenNames = new Set<string>();
+
+  for (const entry of inputs) {
+    const name = entry.name.trim();
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    if (seenNames.has(lower)) continue;
+    seenNames.add(lower);
+
+    const matchedExisting =
+      (entry.id ? existing.find((o) => o.id === entry.id) : undefined) ||
+      existing.find((o) => o.name.toLowerCase() === lower);
+
+    out.push({
+      id: matchedExisting?.id ?? entry.id?.trim() ?? randomUUID(),
+      name,
+      color:
+        entry.color !== undefined
+          ? entry.color
+          : (matchedExisting?.color ?? getNextSelectOptionColor(out.length)),
+      icon:
+        entry.icon !== undefined
+          ? entry.icon
+          : (matchedExisting?.icon ?? "Tag"),
+    });
+  }
+  return out;
+}
+
+function resolveOrCreateSelectOption(
+  field: ListField,
+  idOrName: string
+): ListSelectOption | null {
+  const needle = idOrName.trim();
+  if (!needle) return null;
+  if (!Array.isArray(field.options)) {
+    field.options = [];
+  }
+  const byId = field.options.find((o) => o.id === needle);
+  if (byId) return byId;
+  const lower = needle.toLowerCase();
+  const byName = field.options.find((o) => o.name.toLowerCase() === lower);
+  if (byName) return byName;
+
+  const created: ListSelectOption = {
+    id: randomUUID(),
+    name: needle,
+    color: getNextSelectOptionColor(field.options.length),
+    icon: "Tag",
+  };
+  field.options.push(created);
+  return created;
+}
+
+function ensureCategorySelectField(
   listFields: ListField[],
-  existingCustomFields?: Record<string, string | number | null> | null,
+  seedCategories?: Array<{ name: string; color?: string | null; icon?: string | null }>
+): ListField {
+  let catField = listFields.find(
+    (f) => f.type === "select" && f.name.trim().toLowerCase() === "category"
+  );
+  if (!catField) {
+    const maxOrder = listFields.reduce((max, f) => Math.max(max, f.order ?? -1), -1);
+    catField = {
+      id: randomUUID(),
+      name: "Category",
+      type: "select",
+      order: maxOrder + 1,
+      multiple: false,
+      options: [],
+    };
+    listFields.push(catField);
+  }
+  if (!Array.isArray(catField.options)) {
+    catField.options = [];
+  }
+  if (seedCategories && seedCategories.length > 0) {
+    for (const c of seedCategories) {
+      const name = c.name.trim();
+      if (!name) continue;
+      const existing = catField.options.find(
+        (o) => o.name.toLowerCase() === name.toLowerCase()
+      );
+      if (!existing) {
+        catField.options.push({
+          id: randomUUID(),
+          name,
+          color: c.color ?? getNextSelectOptionColor(catField.options.length),
+          icon: c.icon ?? "Tag",
+        });
+      }
+    }
+  }
+  return catField;
+}
+
+function resolveCustomFieldsInput(
+  rawMap: Record<string, ListFieldValue> | null | undefined,
+  listFields: ListField[],
+  existingCustomFields?: Record<string, ListFieldValue> | null,
   merge: boolean = false
-): Record<string, string | number | null> | null {
+): Record<string, ListFieldValue> | null {
   if (rawMap === null) return null;
   if (rawMap === undefined) return merge ? (existingCustomFields ?? null) : null;
 
   const allowedFieldIds = new Set(listFields.map((f) => f.id));
-  const next: Record<string, string | number | null> =
+  const next: Record<string, ListFieldValue> =
     merge && existingCustomFields ? { ...existingCustomFields } : {};
 
   for (const [key, rawVal] of Object.entries(rawMap)) {
@@ -453,7 +593,33 @@ function resolveCustomFieldsInput(
         }`
       );
     }
-    next[field.id] = sanitizeCustomFieldValue(field.type, rawVal);
+
+    if (field.type === "select") {
+      if (rawVal === null || rawVal === undefined) {
+        next[field.id] = null;
+      } else if (field.multiple) {
+        const rawArr = Array.isArray(rawVal) ? rawVal : [String(rawVal)];
+        const ids: string[] = [];
+        const seen = new Set<string>();
+        for (const entry of rawArr) {
+          const opt = resolveOrCreateSelectOption(field, String(entry));
+          if (opt && !seen.has(opt.id)) {
+            seen.add(opt.id);
+            ids.push(opt.id);
+          }
+        }
+        next[field.id] = ids.length > 0 ? ids : null;
+      } else {
+        const singleRaw = Array.isArray(rawVal) ? rawVal[0] : rawVal;
+        const opt =
+          singleRaw !== undefined && singleRaw !== null
+            ? resolveOrCreateSelectOption(field, String(singleRaw))
+            : null;
+        next[field.id] = opt ? opt.id : null;
+      }
+    } else {
+      next[field.id] = sanitizeCustomFieldValue(field, rawVal);
+    }
   }
 
   return cleanCustomFields(next, allowedFieldIds);
@@ -475,10 +641,7 @@ export interface CreateItemInput {
   icon?: string | null;
   color?: string | null;
   is_list?: boolean;
-  list_fields?: Array<{
-    name: string;
-    type: ListFieldType;
-  }>;
+  list_fields?: ListFieldInput[];
   list_categories?: Array<{
     name: string;
     color?: string | null;
@@ -489,7 +652,7 @@ export interface CreateItemInput {
     details?: string | null;
     category?: string | null;
     status?: "Open" | "Done";
-    custom_fields?: Record<string, string | number | null>;
+    custom_fields?: Record<string, ListFieldValue>;
   }>;
 }
 
@@ -530,7 +693,6 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
     (input.list_categories && input.list_categories.length > 0);
   const isList = input.is_list ?? (hasListData ? true : null);
   let listItems: ListItem[] | null = null;
-  let listCategories: ListCategory[] | null = null;
   let listFields: ListField[] | null = null;
 
   if (isList) {
@@ -548,52 +710,49 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
         name,
         type: f.type,
         order: builtFields.length,
+        multiple: f.type === "select" ? Boolean(f.multiple) : null,
+        options: f.type === "select" ? buildSelectOptions(f.options, []) : null,
       });
     }
-    listFields = builtFields;
 
-    // 2. Seed explicit categories first (preserving optional color/icon)
-    const categoryMap = new Map<string, ListCategory>();
-    for (const c of input.list_categories || []) {
-      const name = c.name.trim();
-      if (!name) continue;
-      const key = name.toLowerCase();
-      if (categoryMap.has(key)) continue;
-      const cat: ListCategory = { id: randomUUID(), name };
-      if (c.color) cat.color = c.color;
-      if (c.icon) cat.icon = c.icon;
-      categoryMap.set(key, cat);
-    }
+    // 2. If legacy list_categories or item.category was supplied, route into a "Category" select field
+    const hasLegacyCatInput =
+      (input.list_categories && input.list_categories.length > 0) ||
+      (input.list_items || []).some((li) => li.category && li.category.trim());
+    const legacyCatField = hasLegacyCatInput
+      ? ensureCategorySelectField(builtFields, input.list_categories)
+      : null;
 
-    // 3. Build list items and resolve categories + custom column values by name or ID
+    // 3. Build list items and resolve custom column values by name or ID
     listItems = (input.list_items || []).map((li, idx) => {
-      let categoryId: string | null = null;
-      let categoryName: string | null = null;
-      if (li.category && li.category.trim()) {
-        const key = li.category.trim().toLowerCase();
-        let cat = categoryMap.get(key);
-        if (!cat) {
-          cat = { id: randomUUID(), name: li.category.trim() };
-          categoryMap.set(key, cat);
+      const mergedInputCf: Record<string, ListFieldValue> = {
+        ...(li.custom_fields || {}),
+      };
+      if (legacyCatField && li.category && li.category.trim()) {
+        if (!(legacyCatField.id in mergedInputCf) && !(legacyCatField.name in mergedInputCf)) {
+          mergedInputCf[legacyCatField.id] = legacyCatField.multiple
+            ? [li.category.trim()]
+            : li.category.trim();
         }
-        categoryId = cat.id;
-        categoryName = cat.name;
       }
-      const customFields = resolveCustomFieldsInput(li.custom_fields, builtFields);
+      const customFields =
+        Object.keys(mergedInputCf).length > 0
+          ? resolveCustomFieldsInput(mergedInputCf, builtFields)
+          : null;
       return {
         id: randomUUID(),
         description: li.description.trim(),
         status: li.status ?? "Open",
         order: idx,
         date_created: nowIso,
-        category_id: categoryId,
-        category: categoryName,
+        category_id: null,
+        category: null,
         details: li.details ?? null,
         custom_fields: customFields,
         link_previews: null,
       };
     });
-    listCategories = categoryMap.size > 0 ? Array.from(categoryMap.values()) : [];
+    listFields = builtFields;
   }
 
   const newDoc: AppObject = {
@@ -620,7 +779,7 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
     order: 0,
     is_list: isList,
     list_items: listItems,
-    list_categories: listCategories,
+    list_categories: null,
     list_fields: isList ? listFields : null,
     is_public: false,
     public_id: null,
@@ -697,9 +856,6 @@ export async function updateItem(uid: string, input: UpdateItemInput): Promise<E
     if (input.is_list && !updated.list_items) {
       updated.list_items = [];
     }
-    if (input.is_list && !updated.list_categories) {
-      updated.list_categories = [];
-    }
     if (input.is_list && !updated.list_fields) {
       updated.list_fields = [];
     }
@@ -726,15 +882,19 @@ export async function deleteItem(uid: string, id: string): Promise<{ deleted: tr
 export async function addListFields(
   uid: string,
   taskId: string,
-  fieldsToAdd: Array<{ name: string; type: ListFieldType }>
+  fieldsToAdd: ListFieldInput[]
 ): Promise<{ item: EnrichedItem; added: ListField[] }> {
   const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
   if (!raw) throw new Error(`List not found: ${taskId}`);
   const existing = stripReplicationMeta<AppObject>(taskId, raw);
 
-  const listFields: ListField[] = Array.isArray(existing.list_fields)
-    ? [...existing.list_fields]
-    : [];
+  const migrated = migrateLegacyListData({
+    list_fields: existing.list_fields,
+    list_items: existing.list_items,
+    list_categories: existing.list_categories,
+  });
+
+  const listFields: ListField[] = [...migrated.list_fields];
   let nextOrder = listFields.reduce((max, f) => Math.max(max, f.order ?? -1), -1) + 1;
   const added: ListField[] = [];
 
@@ -752,6 +912,8 @@ export async function addListFields(
       name,
       type: entry.type,
       order: nextOrder++,
+      multiple: entry.type === "select" ? Boolean(entry.multiple) : null,
+      options: entry.type === "select" ? buildSelectOptions(entry.options, []) : null,
     };
     listFields.push(newField);
     added.push(newField);
@@ -761,8 +923,8 @@ export async function addListFields(
     ...existing,
     is_list: true,
     list_fields: listFields,
-    list_items: existing.list_items ?? [],
-    list_categories: existing.list_categories ?? [],
+    list_items: migrated.list_items,
+    list_categories: null,
     updated_at: Date.now(),
   };
 
@@ -774,15 +936,28 @@ export async function updateListField(
   uid: string,
   taskId: string,
   fieldIdOrName: string,
-  patch: { name?: string; type?: ListFieldType; order?: number }
+  patch: {
+    name?: string;
+    type?: ListFieldType;
+    order?: number;
+    multiple?: boolean;
+    options?: SelectOptionInput[];
+  }
 ): Promise<{ item: EnrichedItem; updated_field: ListField }> {
   const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
   if (!raw) throw new Error(`List not found: ${taskId}`);
   const existing = stripReplicationMeta<AppObject>(taskId, raw);
 
-  const listFields: ListField[] = Array.isArray(existing.list_fields)
-    ? existing.list_fields.map((f) => ({ ...f }))
-    : [];
+  const migrated = migrateLegacyListData({
+    list_fields: existing.list_fields,
+    list_items: existing.list_items,
+    list_categories: existing.list_categories,
+  });
+
+  const listFields: ListField[] = migrated.list_fields.map((f) => ({
+    ...f,
+    options: Array.isArray(f.options) ? f.options.map((o) => ({ ...o })) : f.options,
+  }));
   const needle = fieldIdOrName.trim();
   const idx = listFields.findIndex(
     (f) => f.id === needle || f.name.toLowerCase() === needle.toLowerCase()
@@ -796,6 +971,8 @@ export async function updateListField(
 
   const target = listFields[idx];
   const prevType = target.type;
+  const prevMultiple = Boolean(target.multiple);
+
   if (patch.name !== undefined) {
     const trimmed = patch.name.trim();
     if (!trimmed) throw new Error("Column name cannot be empty.");
@@ -808,23 +985,87 @@ export async function updateListField(
   if (patch.type !== undefined) target.type = patch.type;
   if (patch.order !== undefined) target.order = patch.order;
 
-  // If the field type changed, re-sanitize existing item values for this column
-  let listItems = Array.isArray(existing.list_items) ? existing.list_items : [];
-  if (patch.type !== undefined && patch.type !== prevType) {
-    const allowedFieldIds = new Set(listFields.map((f) => f.id));
-    listItems = listItems.map((li) => {
-      if (!li.custom_fields || !(target.id in li.custom_fields)) return li;
-      const nextCf = {
-        ...li.custom_fields,
-        [target.id]: sanitizeCustomFieldValue(target.type, li.custom_fields[target.id]),
-      };
-      const cleaned = cleanCustomFields(nextCf, allowedFieldIds);
-      return {
-        ...li,
-        custom_fields: cleaned,
-        link_previews: reconcileItemLinkPreviews(li, cleaned, listFields),
-      };
-    });
+  let listItems = [...migrated.list_items];
+
+  if (target.type === "select") {
+    if (patch.multiple !== undefined) {
+      target.multiple = Boolean(patch.multiple);
+    } else if (prevType !== "select") {
+      target.multiple = false;
+    }
+
+    if (patch.options !== undefined) {
+      target.options = buildSelectOptions(patch.options, target.options ?? []);
+    } else if (!Array.isArray(target.options)) {
+      target.options = [];
+    }
+
+    if (prevType !== "select") {
+      // Convert any existing string values into options cleanly
+      const allowedFieldIds = new Set(listFields.map((f) => f.id));
+      listItems = listItems.map((li) => {
+        if (!li.custom_fields || !(target.id in li.custom_fields)) return li;
+        const rawVal = li.custom_fields[target.id];
+        const nextCf: Record<string, ListFieldValue> = { ...li.custom_fields };
+        if (rawVal === null || rawVal === undefined) {
+          delete nextCf[target.id];
+        } else {
+          const opt = resolveOrCreateSelectOption(target, String(rawVal));
+          nextCf[target.id] = opt ? (target.multiple ? [opt.id] : opt.id) : null;
+        }
+        const cleaned = cleanCustomFields(nextCf, allowedFieldIds);
+        return {
+          ...li,
+          custom_fields: cleaned,
+          link_previews: reconcileItemLinkPreviews(li, cleaned, listFields),
+        };
+      });
+    } else {
+      // Convert values if single <-> multiple changed
+      if (patch.multiple !== undefined && Boolean(patch.multiple) !== prevMultiple) {
+        listItems = convertSelectFieldValues(listItems, target.id, Boolean(patch.multiple));
+      }
+      // Drop references to deleted options if options list was replaced
+      if (patch.options !== undefined) {
+        const validOptionIds = new Set((target.options ?? []).map((o) => o.id));
+        const allowedFieldIds = new Set(listFields.map((f) => f.id));
+        listItems = listItems.map((li) => {
+          if (!li.custom_fields || !(target.id in li.custom_fields)) return li;
+          const rawVal = li.custom_fields[target.id];
+          const nextCf: Record<string, ListFieldValue> = { ...li.custom_fields };
+          if (Array.isArray(rawVal)) {
+            const kept = rawVal.filter((id) => validOptionIds.has(id));
+            nextCf[target.id] = kept.length > 0 ? (target.multiple ? kept : kept[0]) : null;
+          } else if (typeof rawVal === "string" && !validOptionIds.has(rawVal)) {
+            nextCf[target.id] = null;
+          }
+          return {
+            ...li,
+            custom_fields: cleanCustomFields(nextCf, allowedFieldIds),
+          };
+        });
+      }
+    }
+  } else {
+    target.multiple = null;
+    target.options = null;
+    // If the field type changed, re-sanitize existing item values for this column
+    if (patch.type !== undefined && patch.type !== prevType) {
+      const allowedFieldIds = new Set(listFields.map((f) => f.id));
+      listItems = listItems.map((li) => {
+        if (!li.custom_fields || !(target.id in li.custom_fields)) return li;
+        const nextCf = {
+          ...li.custom_fields,
+          [target.id]: sanitizeCustomFieldValue(target, li.custom_fields[target.id]),
+        };
+        const cleaned = cleanCustomFields(nextCf, allowedFieldIds);
+        return {
+          ...li,
+          custom_fields: cleaned,
+          link_previews: reconcileItemLinkPreviews(li, cleaned, listFields),
+        };
+      });
+    }
   }
 
   listFields.sort((a, b) => a.order - b.order);
@@ -833,6 +1074,7 @@ export async function updateListField(
     ...existing,
     list_fields: listFields,
     list_items: listItems,
+    list_categories: null,
     updated_at: Date.now(),
   };
 
@@ -849,9 +1091,13 @@ export async function removeListField(
   if (!raw) throw new Error(`List not found: ${taskId}`);
   const existing = stripReplicationMeta<AppObject>(taskId, raw);
 
-  const listFields: ListField[] = Array.isArray(existing.list_fields)
-    ? [...existing.list_fields]
-    : [];
+  const migrated = migrateLegacyListData({
+    list_fields: existing.list_fields,
+    list_items: existing.list_items,
+    list_categories: existing.list_categories,
+  });
+
+  const listFields: ListField[] = [...migrated.list_fields];
   const needle = fieldIdOrName.trim();
   const idx = listFields.findIndex(
     (f) => f.id === needle || f.name.toLowerCase() === needle.toLowerCase()
@@ -863,7 +1109,7 @@ export async function removeListField(
   const [removed] = listFields.splice(idx, 1);
   const allowedFieldIds = new Set(listFields.map((f) => f.id));
 
-  const listItems = (Array.isArray(existing.list_items) ? existing.list_items : []).map((li) => {
+  const listItems = migrated.list_items.map((li) => {
     const cleanedCf = cleanCustomFields(li.custom_fields, allowedFieldIds);
     const cleanedLp = reconcileItemLinkPreviews(li, cleanedCf, listFields);
     return {
@@ -877,6 +1123,7 @@ export async function removeListField(
     ...existing,
     list_fields: listFields,
     list_items: listItems,
+    list_categories: null,
     updated_at: Date.now(),
   };
 
@@ -894,42 +1141,46 @@ export async function addListItems(
     details?: string | null;
     category?: string | null;
     status?: "Open" | "Done";
-    custom_fields?: Record<string, string | number | null>;
+    custom_fields?: Record<string, ListFieldValue>;
   }>
 ): Promise<{ item: EnrichedItem; added: ListItem[] }> {
   const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
   if (!raw) throw new Error(`List item container not found: ${taskId}`);
   const existing = stripReplicationMeta<AppObject>(taskId, raw);
 
-  const listItems: ListItem[] = Array.isArray(existing.list_items) ? [...existing.list_items] : [];
-  const listCategories: ListCategory[] = Array.isArray(existing.list_categories)
-    ? [...existing.list_categories]
-    : [];
-  const listFields: ListField[] = Array.isArray(existing.list_fields)
-    ? [...existing.list_fields]
-    : [];
+  const migrated = migrateLegacyListData({
+    list_fields: existing.list_fields,
+    list_items: existing.list_items,
+    list_categories: existing.list_categories,
+  });
+
+  const listItems: ListItem[] = [...migrated.list_items];
+  const listFields: ListField[] = migrated.list_fields.map((f) => ({
+    ...f,
+    options: Array.isArray(f.options) ? f.options.map((o) => ({ ...o })) : f.options,
+  }));
 
   let nextOrder = listItems.reduce((max, li) => Math.max(max, li.order ?? -1), -1) + 1;
   const nowIso = new Date().toISOString();
   const added: ListItem[] = [];
 
   for (const entry of itemsToAdd) {
-    let categoryId: string | null = null;
-    let categoryName: string | null = null;
+    const mergedCf: Record<string, ListFieldValue> = {
+      ...(entry.custom_fields || {}),
+    };
     if (entry.category && entry.category.trim()) {
-      const needle = entry.category.trim();
-      let found = listCategories.find(
-        (c) => c.id === needle || c.name.toLowerCase() === needle.toLowerCase()
-      );
-      if (!found) {
-        found = { id: randomUUID(), name: needle };
-        listCategories.push(found);
+      const catField = ensureCategorySelectField(listFields);
+      if (!(catField.id in mergedCf) && !(catField.name in mergedCf)) {
+        mergedCf[catField.id] = catField.multiple
+          ? [entry.category.trim()]
+          : entry.category.trim();
       }
-      categoryId = found.id;
-      categoryName = found.name;
     }
 
-    const resolvedCustomFields = resolveCustomFieldsInput(entry.custom_fields, listFields);
+    const resolvedCustomFields =
+      Object.keys(mergedCf).length > 0
+        ? resolveCustomFieldsInput(mergedCf, listFields)
+        : null;
 
     const newListItem: ListItem = {
       id: randomUUID(),
@@ -937,8 +1188,8 @@ export async function addListItems(
       status: entry.status ?? "Open",
       order: nextOrder++,
       date_created: nowIso,
-      category_id: categoryId,
-      category: categoryName,
+      category_id: null,
+      category: null,
       details: entry.details ?? null,
       custom_fields: resolvedCustomFields,
       link_previews: null,
@@ -951,7 +1202,7 @@ export async function addListItems(
     ...existing,
     is_list: true,
     list_items: listItems,
-    list_categories: listCategories,
+    list_categories: null,
     list_fields: listFields,
     updated_at: Date.now(),
   };
@@ -969,20 +1220,24 @@ export async function updateListItem(
     status?: "Open" | "Done";
     details?: string | null;
     category?: string | null;
-    custom_fields?: Record<string, string | number | null> | null;
+    custom_fields?: Record<string, ListFieldValue> | null;
   }
 ): Promise<{ item: EnrichedItem; updated_list_item: ListItem }> {
   const [refs, raw] = await Promise.all([loadWorkspaceRefs(uid), getRawDoc(uid, "tasks", taskId)]);
   if (!raw) throw new Error(`List not found: ${taskId}`);
   const existing = stripReplicationMeta<AppObject>(taskId, raw);
 
-  const listItems: ListItem[] = Array.isArray(existing.list_items) ? [...existing.list_items] : [];
-  const listCategories: ListCategory[] = Array.isArray(existing.list_categories)
-    ? [...existing.list_categories]
-    : [];
-  const listFields: ListField[] = Array.isArray(existing.list_fields)
-    ? [...existing.list_fields]
-    : [];
+  const migrated = migrateLegacyListData({
+    list_fields: existing.list_fields,
+    list_items: existing.list_items,
+    list_categories: existing.list_categories,
+  });
+
+  const listItems: ListItem[] = [...migrated.list_items];
+  const listFields: ListField[] = migrated.list_fields.map((f) => ({
+    ...f,
+    options: Array.isArray(f.options) ? f.options.map((o) => ({ ...o })) : f.options,
+  }));
 
   const needle = listItemIdOrDescription.trim();
   let idx = listItems.findIndex((li) => li.id === needle);
@@ -998,6 +1253,7 @@ export async function updateListItem(
   if (patch.description !== undefined) target.description = patch.description.trim();
   if (patch.status !== undefined) target.status = patch.status;
   if (patch.details !== undefined) target.details = patch.details;
+
   if (patch.custom_fields !== undefined) {
     const resolvedCf = resolveCustomFieldsInput(
       patch.custom_fields,
@@ -1011,20 +1267,34 @@ export async function updateListItem(
 
   if (patch.category !== undefined) {
     if (patch.category === null || !patch.category.trim()) {
-      target.category_id = null;
-      target.category = null;
-    } else {
-      const catNeedle = patch.category.trim();
-      let found = listCategories.find(
-        (c) => c.id === catNeedle || c.name.toLowerCase() === catNeedle.toLowerCase()
+      const catField = listFields.find(
+        (f) => f.type === "select" && f.name.trim().toLowerCase() === "category"
       );
-      if (!found) {
-        found = { id: randomUUID(), name: catNeedle };
-        listCategories.push(found);
+      if (catField) {
+        const resolvedCf = resolveCustomFieldsInput(
+          { [catField.id]: null },
+          listFields,
+          target.custom_fields,
+          true
+        );
+        target.custom_fields = resolvedCf;
       }
-      target.category_id = found.id;
-      target.category = found.name;
+    } else {
+      const catField = ensureCategorySelectField(listFields);
+      const resolvedCf = resolveCustomFieldsInput(
+        {
+          [catField.id]: catField.multiple
+            ? [patch.category.trim()]
+            : patch.category.trim(),
+        },
+        listFields,
+        target.custom_fields,
+        true
+      );
+      target.custom_fields = resolvedCf;
     }
+    target.category_id = null;
+    target.category = null;
   }
 
   listItems[idx] = target;
@@ -1032,7 +1302,8 @@ export async function updateListItem(
   const updated: AppObject = {
     ...existing,
     list_items: listItems,
-    list_categories: listCategories,
+    list_categories: null,
+    list_fields: listFields,
     updated_at: Date.now(),
   };
 

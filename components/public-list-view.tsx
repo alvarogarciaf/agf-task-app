@@ -7,6 +7,8 @@ import {
   ArrowUpDown,
   Calendar,
   Check,
+  ChevronDown,
+  Circle,
   Columns3,
   ExternalLink,
   Hash,
@@ -17,12 +19,24 @@ import {
   List,
   Table2,
   Tag,
+  Tags,
   Type,
 } from "lucide-react"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { MediaCard } from "@/components/ui/media-card"
+import {
+  SelectOptionBadge,
+  SelectOptionIcon,
+} from "@/components/list-field-inputs"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { ICON_OPTIONS } from "@/lib/constants"
 import {
   compareListItems,
   formatDateValue,
@@ -30,6 +44,9 @@ import {
   formatNumberValue,
   getMatchingLinkPreview,
   getSafeHref,
+  isSingleSelectField,
+  migrateLegacyListData,
+  resolveSelectOptions,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils"
 import { cn } from "@/lib/utils"
@@ -38,6 +55,7 @@ import type {
   ListField,
   ListFieldType,
   ListItem,
+  ListSelectOption,
 } from "@/lib/types"
 
 type PublicListViewMode = "list" | "cards" | "table"
@@ -45,29 +63,18 @@ type StatusFilter = "all" | "open" | "done"
 
 interface PublicListViewProps {
   items: ListItem[]
-  categories: ListCategory[]
+  categories?: ListCategory[]
   fields: ListField[]
   onViewModeChange?: (mode: PublicListViewMode) => void
 }
 
-function CategoryIcon({
-  name,
-  className,
-}: {
-  name?: string | null
-  className?: string
-}) {
-  const IconComp = name
-    ? ICON_OPTIONS.find((o) => o.name === name)?.icon || Tag
-    : Tag
-  return <IconComp className={className} />
-}
-
 function PublicFieldTypeIcon({
   type,
+  multiple,
   className,
 }: {
   type: ListFieldType
+  multiple?: boolean | null
   className?: string
 }) {
   switch (type) {
@@ -81,6 +88,8 @@ function PublicFieldTypeIcon({
       return <ImageIcon className={className} />
     case "date":
       return <Calendar className={className} />
+    case "select":
+      return multiple ? <Tags className={className} /> : <Tag className={className} />
   }
 }
 
@@ -137,14 +146,35 @@ function PublicImageThumb({
 }
 
 export function PublicListView({
-  items,
-  categories,
-  fields,
+  items: rawItems,
+  categories: legacyCategories = [],
+  fields: rawFields,
   onViewModeChange,
 }: PublicListViewProps) {
   const isMobile = useIsMobile()
+
+  const normalized = useMemo(
+    () =>
+      migrateLegacyListData({
+        list_fields: rawFields,
+        list_items: rawItems,
+        list_categories: legacyCategories,
+      }),
+    [rawFields, rawItems, legacyCategories],
+  )
+
+  const items = normalized.list_items
+  const sortedFields = useMemo(
+    () => [...normalized.list_fields].sort((a, b) => a.order - b.order),
+    [normalized.list_fields],
+  )
+  const singleSelectFields = useMemo(
+    () => sortedFields.filter(isSingleSelectField),
+    [sortedFields],
+  )
+
   const [filter, setFilter] = useState<StatusFilter>("all")
-  const [isGrouped, setIsGrouped] = useState(false)
+  const [groupByFieldId, setGroupByFieldId] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<PublicListViewMode>("list")
   const [sortKey, setSortKey] = useState<string>("order")
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc")
@@ -154,30 +184,20 @@ export function PublicListView({
     title?: string
   } | null>(null)
 
+  const activeGroupByField = useMemo(
+    () =>
+      groupByFieldId
+        ? singleSelectFields.find((f) => f.id === groupByFieldId) ?? null
+        : null,
+    [groupByFieldId, singleSelectFields],
+  )
+
   const effectiveViewMode: PublicListViewMode =
     isMobile && viewMode === "table" ? "list" : viewMode
 
   useEffect(() => {
     onViewModeChange?.(effectiveViewMode)
   }, [effectiveViewMode, onViewModeChange])
-
-  const sortedFields = useMemo(
-    () => [...fields].sort((a, b) => a.order - b.order),
-    [fields],
-  )
-
-  const getCategoryDef = (item: ListItem): ListCategory | undefined => {
-    if (item.category_id) {
-      const byId = categories.find((c) => c.id === item.category_id)
-      if (byId) return byId
-    }
-    if (item.category) {
-      return categories.find(
-        (c) => c.name === item.category || c.id === item.category,
-      )
-    }
-    return undefined
-  }
 
   const getCoverImageUrl = (item: ListItem): string | null => {
     for (const field of sortedFields) {
@@ -212,7 +232,7 @@ export function PublicListView({
     })
     return [...filtered].sort((a, b) =>
       effectiveViewMode === "table"
-        ? compareListItems(a, b, sortKey, sortDirection, categories, sortedFields)
+        ? compareListItems(a, b, sortKey, sortDirection, sortedFields)
         : a.order - b.order,
     )
   }, [
@@ -221,35 +241,49 @@ export function PublicListView({
     effectiveViewMode,
     sortKey,
     sortDirection,
-    categories,
     sortedFields,
   ])
 
   const groupedItems = useMemo(() => {
-    if (!isGrouped) return null
+    if (!activeGroupByField) return null
+    const options = activeGroupByField.options ?? []
+    const optionIndexMap = new Map<string, number>()
+    const optionDefMap = new Map<string, ListSelectOption>()
+    options.forEach((opt, idx) => {
+      optionIndexMap.set(opt.id, idx)
+      optionDefMap.set(opt.id, opt)
+    })
+
     const groups: Record<string, ListItem[]> = {}
     for (const item of visibleItems) {
-      const cat = getCategoryDef(item)
-      const gid = cat ? cat.id : "none"
+      const opt = resolveSelectOptions(
+        activeGroupByField,
+        item.custom_fields?.[activeGroupByField.id],
+      )[0]
+      const gid = opt ? opt.id : "none"
       if (!groups[gid]) groups[gid] = []
       groups[gid].push(item)
     }
+
     return Object.entries(groups)
       .map(([gid, groupItems]) => {
-        const cat = categories.find((c) => c.id === gid)
+        const opt = optionDefMap.get(gid)
         return {
           id: gid,
-          name: cat ? cat.name : "No Category",
-          category: cat,
+          name: opt ? opt.name : `No ${activeGroupByField.name}`,
+          optDef: opt,
           items: groupItems,
         }
       })
       .sort((a, b) => {
         if (a.id === "none") return 1
         if (b.id === "none") return -1
+        const idxA = optionIndexMap.get(a.id) ?? Number.MAX_SAFE_INTEGER
+        const idxB = optionIndexMap.get(b.id) ?? Number.MAX_SAFE_INTEGER
+        if (idxA !== idxB) return idxA - idxB
         return a.name.localeCompare(b.name)
       })
-  }, [visibleItems, isGrouped, categories])
+  }, [visibleItems, activeGroupByField])
 
   const toggleSort = (key: string) => {
     if (sortKey === key) {
@@ -266,8 +300,20 @@ export function PublicListView({
   }
 
   const renderFieldValue = (item: ListItem, field: ListField) => {
-    const val = sanitizeCustomFieldValue(field.type, item.custom_fields?.[field.id])
-    if (val === null) return null
+    if (field.type === "select") {
+      const opts = resolveSelectOptions(field, item.custom_fields?.[field.id])
+      if (opts.length === 0) return null
+      return (
+        <div className="flex flex-wrap items-center gap-1">
+          {opts.map((opt) => (
+            <SelectOptionBadge key={opt.id} option={opt} size="xs" />
+          ))}
+        </div>
+      )
+    }
+
+    const val = sanitizeCustomFieldValue(field, item.custom_fields?.[field.id])
+    if (val === null || Array.isArray(val)) return null
 
     if (field.type === "number") {
       return <span>{formatNumberValue(val)}</span>
@@ -316,11 +362,14 @@ export function PublicListView({
   }
 
   const renderListRow = (item: ListItem) => {
-    const cat = getCategoryDef(item)
     const isDone = item.status === "Done"
     const populatedFields = sortedFields.filter((f) => {
-      const val = sanitizeCustomFieldValue(f.type, item.custom_fields?.[f.id])
-      if (val === null) return false
+      if (activeGroupByField && f.id === activeGroupByField.id) return false
+      if (f.type === "select") {
+        return resolveSelectOptions(f, item.custom_fields?.[f.id]).length > 0
+      }
+      const val = sanitizeCustomFieldValue(f, item.custom_fields?.[f.id])
+      if (val === null || Array.isArray(val)) return false
       if (f.type === "link" || f.type === "image") {
         return !!getSafeHref(String(val))
       }
@@ -358,22 +407,6 @@ export function PublicListView({
             >
               {item.description}
             </span>
-            {cat && (
-              <span
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={
-                  cat.color
-                    ? {
-                        backgroundColor: `color-mix(in oklch, ${cat.color} 15%, transparent)`,
-                        color: cat.color,
-                      }
-                    : { backgroundColor: "var(--muted)", color: "var(--muted-foreground)" }
-                }
-              >
-                <CategoryIcon name={cat.icon} className="h-3 w-3" />
-                {cat.name}
-              </span>
-            )}
           </div>
 
           {item.details && (
@@ -385,6 +418,24 @@ export function PublicListView({
           {populatedFields.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {populatedFields.map((field) => {
+                if (field.type === "select") {
+                  const opts = resolveSelectOptions(field, item.custom_fields?.[field.id])
+                  if (opts.length === 0) return null
+                  return (
+                    <div
+                      key={field.id}
+                      className="inline-flex max-w-full flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+                    >
+                      <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider opacity-70">
+                        {field.name}:
+                      </span>
+                      {opts.map((opt) => (
+                        <SelectOptionBadge key={opt.id} option={opt} size="xs" />
+                      ))}
+                    </div>
+                  )
+                }
+
                 const rendered = renderFieldValue(item, field)
                 if (!rendered) return null
                 return (
@@ -394,6 +445,7 @@ export function PublicListView({
                   >
                     <PublicFieldTypeIcon
                       type={field.type}
+                      multiple={field.multiple}
                       className="h-3 w-3 shrink-0 opacity-70"
                     />
                     <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider opacity-70">
@@ -413,7 +465,6 @@ export function PublicListView({
   }
 
   const renderCard = (item: ListItem) => {
-    const cat = getCategoryDef(item)
     const isDone = item.status === "Done"
     const coverUrl = getCoverImageUrl(item)
     const hasCoverFields = sortedFields.some(
@@ -422,8 +473,11 @@ export function PublicListView({
 
     const nonImageFields = sortedFields.filter((f) => {
       if (f.type === "image") return false
-      const val = sanitizeCustomFieldValue(f.type, item.custom_fields?.[f.id])
-      if (val === null) return false
+      if (f.type === "select") {
+        return resolveSelectOptions(f, item.custom_fields?.[f.id]).length > 0
+      }
+      const val = sanitizeCustomFieldValue(f, item.custom_fields?.[f.id])
+      if (val === null || Array.isArray(val)) return false
       if (f.type === "link") return !!getSafeHref(String(val))
       return true
     })
@@ -434,7 +488,6 @@ export function PublicListView({
         imageUrl={coverUrl}
         imageAlt={item.description}
         showCoverWhenEmpty={hasCoverFields}
-        accentColor={cat?.color}
         dimmed={isDone}
         onClick={() => setSelectedItem(item)}
         onImageClick={
@@ -469,24 +522,6 @@ export function PublicListView({
             {item.description}
           </div>
         }
-        footer={
-          cat ? (
-            <span
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-              style={
-                cat.color
-                  ? {
-                      backgroundColor: `color-mix(in oklch, ${cat.color} 15%, transparent)`,
-                      color: cat.color,
-                    }
-                  : { backgroundColor: "var(--muted)", color: "var(--muted-foreground)" }
-              }
-            >
-              <CategoryIcon name={cat.icon} className="h-3 w-3" />
-              {cat.name}
-            </span>
-          ) : undefined
-        }
       >
         {item.details && (
           <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
@@ -494,8 +529,23 @@ export function PublicListView({
           </p>
         )}
         {nonImageFields.length > 0 && (
-          <div className="mt-1 flex flex-col gap-1">
+          <div className="mt-1 flex flex-col gap-1.5">
             {nonImageFields.map((field) => {
+              if (field.type === "select") {
+                const opts = resolveSelectOptions(field, item.custom_fields?.[field.id])
+                if (opts.length === 0) return null
+                return (
+                  <div key={field.id} className="flex flex-wrap items-center gap-1 text-xs">
+                    <span className="font-medium text-muted-foreground/80">
+                      {field.name}:
+                    </span>
+                    {opts.map((opt) => (
+                      <SelectOptionBadge key={opt.id} option={opt} size="xs" />
+                    ))}
+                  </div>
+                )
+              }
+
               const rendered = renderFieldValue(item, field)
               if (!rendered) return null
               return (
@@ -505,6 +555,7 @@ export function PublicListView({
                 >
                   <PublicFieldTypeIcon
                     type={field.type}
+                    multiple={field.multiple}
                     className="h-3 w-3 shrink-0 opacity-70"
                   />
                   <span className="truncate font-medium text-muted-foreground/80">
@@ -563,26 +614,6 @@ export function PublicListView({
                 )}
               </button>
             </th>
-            {categories.length > 0 && (
-              <th className="min-w-[130px] px-3 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => toggleSort("category")}
-                  className="inline-flex items-center gap-1 hover:text-foreground"
-                >
-                  Category
-                  {sortKey === "category" ? (
-                    sortDirection === "asc" ? (
-                      <ArrowUp className="h-3 w-3" />
-                    ) : (
-                      <ArrowDown className="h-3 w-3" />
-                    )
-                  ) : (
-                    <ArrowUpDown className="h-3 w-3 opacity-40" />
-                  )}
-                </button>
-              </th>
-            )}
             {sortedFields.map((field) => {
               const colKey = `custom:${field.id}`
               return (
@@ -594,6 +625,7 @@ export function PublicListView({
                   >
                     <PublicFieldTypeIcon
                       type={field.type}
+                      multiple={field.multiple}
                       className="h-3 w-3 opacity-70"
                     />
                     <span className="truncate">{field.name}</span>
@@ -615,7 +647,6 @@ export function PublicListView({
         </thead>
         <tbody className="divide-y divide-border/60">
           {tableItems.map((item) => {
-            const cat = getCategoryDef(item)
             const isDone = item.status === "Done"
             return (
               <tr
@@ -646,31 +677,6 @@ export function PublicListView({
                 >
                   {item.description}
                 </td>
-                {categories.length > 0 && (
-                  <td className="px-3 py-2.5 align-middle">
-                    {cat ? (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                        style={
-                          cat.color
-                            ? {
-                                backgroundColor: `color-mix(in oklch, ${cat.color} 15%, transparent)`,
-                                color: cat.color,
-                              }
-                            : {
-                                backgroundColor: "var(--muted)",
-                                color: "var(--muted-foreground)",
-                              }
-                        }
-                      >
-                        <CategoryIcon name={cat.icon} className="h-3 w-3" />
-                        {cat.name}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-muted-foreground/40">—</span>
-                    )}
-                  </td>
-                )}
                 {sortedFields.map((field) => {
                   const rendered = renderFieldValue(item, field)
                   return (
@@ -731,22 +737,53 @@ export function PublicListView({
           })}
         </div>
 
-        {categories.length > 0 && (
+        {singleSelectFields.length > 0 && (
           <>
             <div className="h-4 w-px bg-border" />
-            <button
-              type="button"
-              onClick={() => setIsGrouped((g) => !g)}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors",
-                isGrouped
-                  ? "bg-primary/15 text-primary"
-                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Columns3 className="h-3.5 w-3.5" />
-              <span>Group by category</span>
-            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors outline-none",
+                    activeGroupByField
+                      ? "bg-primary/15 text-primary"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  )}
+                >
+                  <Columns3 className="h-3.5 w-3.5" />
+                  <span>
+                    {activeGroupByField
+                      ? `Group: ${activeGroupByField.name}`
+                      : "Group by"}
+                  </span>
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-52">
+                <DropdownMenuLabel className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
+                  Group by
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setGroupByFieldId(null)}>
+                  <Circle className="mr-2 h-3.5 w-3.5 opacity-40" />
+                  <span className="flex-1">None</span>
+                  {!activeGroupByField && <Check className="ml-auto h-4 w-4 text-primary" />}
+                </DropdownMenuItem>
+                {singleSelectFields.map((field) => (
+                  <DropdownMenuItem
+                    key={field.id}
+                    onClick={() => setGroupByFieldId(field.id)}
+                  >
+                    <Tag className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="flex-1 truncate">{field.name}</span>
+                    {activeGroupByField?.id === field.id && (
+                      <Check className="ml-auto h-4 w-4 text-primary" />
+                    )}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </>
         )}
 
@@ -815,24 +852,26 @@ export function PublicListView({
           {groupedItems.map((group) => (
             <div key={group.id} className="flex flex-col gap-2.5">
               <div className="flex items-center gap-2">
-                {group.category && (
-                  <span
-                    className="inline-flex h-5 w-5 items-center justify-center rounded"
-                    style={
-                      group.category.color
-                        ? {
-                            backgroundColor: `color-mix(in oklch, ${group.category.color} 15%, transparent)`,
-                            color: group.category.color,
-                          }
-                        : undefined
-                    }
-                  >
-                    <CategoryIcon
-                      name={group.category.icon}
+                <span
+                  className="inline-flex h-5 w-5 items-center justify-center rounded"
+                  style={
+                    group.optDef?.color
+                      ? {
+                          backgroundColor: `color-mix(in oklch, ${group.optDef.color} 15%, transparent)`,
+                          color: group.optDef.color,
+                        }
+                      : { color: "var(--primary)" }
+                  }
+                >
+                  {group.optDef ? (
+                    <SelectOptionIcon
+                      name={group.optDef.icon}
                       className="h-3.5 w-3.5"
                     />
-                  </span>
-                )}
+                  ) : (
+                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                  )}
+                </span>
                 <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-muted-foreground">
                   {group.name} ({group.items.length})
                 </h3>
@@ -873,7 +912,6 @@ export function PublicListView({
       >
         <DialogContent className="max-w-lg gap-4 p-6">
           {selectedItem && (() => {
-            const cat = getCategoryDef(selectedItem)
             const isDone = selectedItem.status === "Done"
             return (
               <>
@@ -901,25 +939,6 @@ export function PublicListView({
                       <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
                         {isDone ? "Done" : "Open"}
                       </span>
-                      {cat && (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
-                          style={
-                            cat.color
-                              ? {
-                                  backgroundColor: `color-mix(in oklch, ${cat.color} 15%, transparent)`,
-                                  color: cat.color,
-                                }
-                              : {
-                                  backgroundColor: "var(--muted)",
-                                  color: "var(--muted-foreground)",
-                                }
-                          }
-                        >
-                          <CategoryIcon name={cat.icon} className="h-3 w-3" />
-                          {cat.name}
-                        </span>
-                      )}
                       {selectedItem.date_created && (
                         <span className="font-mono text-xs text-muted-foreground">
                           Added{" "}
@@ -939,11 +958,36 @@ export function PublicListView({
                 {sortedFields.length > 0 && (
                   <div className="grid gap-3 border-t border-border/60 pt-3">
                     {sortedFields.map((field) => {
+                      if (field.type === "select") {
+                        const opts = resolveSelectOptions(
+                          field,
+                          selectedItem.custom_fields?.[field.id],
+                        )
+                        if (opts.length === 0) return null
+                        return (
+                          <div key={field.id} className="flex flex-col gap-1">
+                            <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-muted-foreground">
+                              <PublicFieldTypeIcon
+                                type={field.type}
+                                multiple={field.multiple}
+                                className="h-3.5 w-3.5"
+                              />
+                              {field.name}
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {opts.map((opt) => (
+                                <SelectOptionBadge key={opt.id} option={opt} size="sm" />
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      }
+
                       const val = sanitizeCustomFieldValue(
-                        field.type,
+                        field,
                         selectedItem.custom_fields?.[field.id],
                       )
-                      if (val === null) return null
+                      if (val === null || Array.isArray(val)) return null
                       if (field.type === "image") {
                         const safe = getSafeHref(String(val))
                         if (!safe) return null
@@ -1018,6 +1062,7 @@ export function PublicListView({
                           <span className="flex items-center gap-1.5 font-mono text-xs uppercase tracking-wider text-muted-foreground">
                             <PublicFieldTypeIcon
                               type={field.type}
+                              multiple={field.multiple}
                               className="h-3.5 w-3.5"
                             />
                             {field.name}

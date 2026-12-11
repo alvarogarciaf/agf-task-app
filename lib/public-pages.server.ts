@@ -12,9 +12,12 @@ import type {
   ListCategory,
   ListField,
   ListFieldType,
+  ListFieldValue,
   ListItem,
+  ListSelectOption,
   ObjectType,
 } from "@/lib/types"
+import { migrateLegacyListData } from "@/lib/list-field-utils"
 import type {
   PublicEmbeddedTask,
   PublicPageData,
@@ -27,6 +30,7 @@ const ALLOWED_FIELD_TYPES = new Set<ListFieldType>([
   "link",
   "image",
   "date",
+  "select",
 ])
 const INITIAL_PUSH_GRACE_MS = 15_000
 const MAX_EMBEDDED_TASKS = 25
@@ -82,9 +86,9 @@ function normalizeLinkPreviews(
 
 function normalizeCustomFields(
   raw: unknown,
-): Record<string, string | number | null> | null {
+): Record<string, ListFieldValue> | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
-  const out: Record<string, string | number | null> = {}
+  const out: Record<string, ListFieldValue> = {}
   let count = 0
 
   for (const [key, val] of Object.entries(raw)) {
@@ -97,6 +101,14 @@ function normalizeCustomFields(
     } else if (typeof val === "number" && Number.isFinite(val)) {
       out[key] = val
       count++
+    } else if (Array.isArray(val)) {
+      const strs = val.filter(
+        (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+      )
+      if (strs.length > 0) {
+        out[key] = strs
+        count++
+      }
     } else if (val instanceof Date && !Number.isNaN(val.getTime())) {
       out[key] = val.toISOString()
       count++
@@ -152,6 +164,23 @@ function normalizeListCategories(raw: unknown): ListCategory[] | null {
   return categories
 }
 
+function normalizeSelectOptions(raw: unknown): ListSelectOption[] | null {
+  if (!Array.isArray(raw)) return null
+  const options: ListSelectOption[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue
+    const o = entry as Record<string, unknown>
+    if (typeof o.id !== "string" || typeof o.name !== "string") continue
+    options.push({
+      id: o.id,
+      name: o.name,
+      color: typeof o.color === "string" ? o.color : null,
+      icon: typeof o.icon === "string" ? o.icon : null,
+    })
+  }
+  return options
+}
+
 function normalizeListFields(raw: unknown): ListField[] | null {
   if (!Array.isArray(raw)) return null
   const fields: ListField[] = []
@@ -166,14 +195,17 @@ function normalizeListFields(raw: unknown): ListField[] | null {
     ) {
       continue
     }
+    const fieldType = f.type as ListFieldType
     fields.push({
       id: f.id,
       name: f.name,
-      type: f.type as ListFieldType,
+      type: fieldType,
       order:
         typeof f.order === "number" && Number.isFinite(f.order)
           ? f.order
           : fields.length,
+      multiple: fieldType === "select" ? Boolean(f.multiple) : null,
+      options: fieldType === "select" ? normalizeSelectOptions(f.options) ?? [] : null,
     })
   }
   return fields
@@ -355,6 +387,19 @@ export async function getPublicPageBySlug(
       ? raw.color
       : projectStyle.color
 
+  const isList = raw.is_list === true
+  const rawListItems = normalizeListItems(raw.list_items)
+  const rawListCategories = normalizeListCategories(raw.list_categories)
+  const rawListFields = normalizeListFields(raw.list_fields)
+
+  const migratedList = isList
+    ? migrateLegacyListData({
+        list_fields: rawListFields,
+        list_items: rawListItems,
+        list_categories: rawListCategories,
+      })
+    : null
+
   return {
     id: taskId,
     public_id: publicId,
@@ -369,10 +414,10 @@ export async function getPublicPageBySlug(
     icon: effectiveIcon ?? null,
     color: effectiveColor ?? null,
     urgency,
-    is_list: raw.is_list === true,
-    list_items: normalizeListItems(raw.list_items),
-    list_categories: normalizeListCategories(raw.list_categories),
-    list_fields: normalizeListFields(raw.list_fields),
+    is_list: isList,
+    list_items: migratedList ? migratedList.list_items : rawListItems,
+    list_categories: null,
+    list_fields: migratedList ? migratedList.list_fields : rawListFields,
     embedded_tasks: embeddedTasks,
   }
 }

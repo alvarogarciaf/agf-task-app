@@ -1,4 +1,12 @@
-import type { LinkFieldPreview, ListCategory, ListField, ListFieldType, ListItem } from "@/lib/types"
+import type {
+  LinkFieldPreview,
+  ListCategory,
+  ListField,
+  ListFieldType,
+  ListFieldValue,
+  ListItem,
+  ListSelectOption,
+} from "@/lib/types"
 
 export interface ListFieldTypeMeta {
   type: ListFieldType
@@ -21,6 +29,18 @@ export const LIST_FIELD_TYPES: ListFieldTypeMeta[] = [
     placeholder: "0",
   },
   {
+    type: "select",
+    label: "Select",
+    description: "Single or multiple custom options with icons & colors",
+    placeholder: "Select option...",
+  },
+  {
+    type: "date",
+    label: "Date",
+    description: "Due dates, milestones, or schedules",
+    placeholder: "YYYY-MM-DD",
+  },
+  {
     type: "link",
     label: "Link",
     description: "Clickable website or reference URL",
@@ -32,13 +52,20 @@ export const LIST_FIELD_TYPES: ListFieldTypeMeta[] = [
     description: "Upload a photo or paste an image URL",
     placeholder: "https://...",
   },
-  {
-    type: "date",
-    label: "Date",
-    description: "Due dates, milestones, or schedules",
-    placeholder: "YYYY-MM-DD",
-  },
 ]
+
+export const DEFAULT_SELECT_COLORS = [
+  "#ef4444", "#f97316", "#f59e0b", "#eab308",
+  "#84cc16", "#22c55e", "#14b8a6", "#06b6d4",
+  "#3b82f6", "#6366f1", "#8b5cf6", "#a855f7",
+  "#d946ef", "#ec4899", "#f43f5e", "#78716c",
+]
+
+export function getNextSelectOptionColor(existingCount: number): string {
+  return DEFAULT_SELECT_COLORS[existingCount % DEFAULT_SELECT_COLORS.length]
+}
+
+export const MIGRATED_CATEGORY_FIELD_ID = "fld_category"
 
 const CUSTOM_COLUMN_PREFIX = "custom:"
 
@@ -52,6 +79,77 @@ export function isCustomColumnKey(key: string): boolean {
 
 export function getCustomFieldId(key: string): string {
   return key.slice(CUSTOM_COLUMN_PREFIX.length)
+}
+
+export function isSelectField(field: ListField | undefined | null): field is ListField {
+  return !!field && field.type === "select"
+}
+
+export function isSingleSelectField(field: ListField | undefined | null): field is ListField {
+  return !!field && field.type === "select" && !field.multiple
+}
+
+export function isMultiSelectField(field: ListField | undefined | null): field is ListField {
+  return !!field && field.type === "select" && Boolean(field.multiple)
+}
+
+export function getFieldTypeDisplayLabel(field: ListField): string {
+  if (field.type === "select") {
+    return field.multiple ? "Multi-select" : "Select"
+  }
+  const meta = LIST_FIELD_TYPES.find((t) => t.type === field.type)
+  return meta ? meta.label : field.type
+}
+
+export function getSelectedOptionIds(field: ListField, raw: unknown): string[] {
+  if (field.type !== "select" || raw === null || raw === undefined) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (candidate: unknown) => {
+    if (typeof candidate !== "string") return
+    const trimmed = candidate.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    out.push(trimmed)
+  }
+
+  if (Array.isArray(raw)) {
+    for (const entry of raw) push(entry)
+  } else {
+    push(raw)
+  }
+
+  if (!field.multiple && out.length > 1) {
+    return [out[0]]
+  }
+  return out
+}
+
+export function resolveSelectOptions(
+  field: ListField,
+  raw: unknown,
+): ListSelectOption[] {
+  if (field.type !== "select") return []
+  const options = field.options ?? []
+  if (options.length === 0) return []
+  const ids = getSelectedOptionIds(field, raw)
+  if (ids.length === 0) return []
+
+  const byId = new Map<string, ListSelectOption>()
+  for (const opt of options) byId.set(opt.id, opt)
+
+  const resolved: ListSelectOption[] = []
+  const seenIds = new Set<string>()
+  for (const id of ids) {
+    const match =
+      byId.get(id) ||
+      options.find((o) => o.name.toLowerCase() === id.toLowerCase())
+    if (match && !seenIds.has(match.id)) {
+      seenIds.add(match.id)
+      resolved.push(match)
+    }
+  }
+  return field.multiple ? resolved : resolved.slice(0, 1)
 }
 
 /**
@@ -116,9 +214,10 @@ export function normalizeDateValue(raw: unknown): string | null {
 }
 
 export function formatDateValue(
-  val: string | number | null | undefined,
+  val: string | number | string[] | null | undefined,
   alwaysIncludeYear = false,
 ): string {
+  if (Array.isArray(val)) return ""
   const normalized = normalizeDateValue(
     val !== null && val !== undefined ? String(val) : null,
   )
@@ -136,10 +235,41 @@ export function formatDateValue(
 }
 
 export function sanitizeCustomFieldValue(
-  type: ListFieldType,
+  fieldOrType: ListField | ListFieldType,
   raw: unknown,
-): string | number | null {
+  multipleOverride?: boolean,
+): ListFieldValue {
   if (raw === null || raw === undefined) return null
+
+  const type: ListFieldType =
+    typeof fieldOrType === "string" ? fieldOrType : fieldOrType.type
+  const isMultiple =
+    multipleOverride !== undefined
+      ? multipleOverride
+      : typeof fieldOrType === "string"
+        ? false
+        : Boolean(fieldOrType.multiple)
+
+  if (type === "select") {
+    const out: string[] = []
+    const seen = new Set<string>()
+    const addStr = (candidate: unknown) => {
+      if (typeof candidate !== "string") return
+      const trimmed = candidate.trim()
+      if (!trimmed || seen.has(trimmed)) return
+      seen.add(trimmed)
+      out.push(trimmed)
+    }
+
+    if (Array.isArray(raw)) {
+      for (const entry of raw) addStr(entry)
+    } else {
+      addStr(raw)
+    }
+
+    if (out.length === 0) return null
+    return isMultiple ? out : out[0]
+  }
 
   if (type === "number") {
     if (typeof raw === "number") {
@@ -164,11 +294,11 @@ export function sanitizeCustomFieldValue(
 }
 
 export function cleanCustomFields(
-  map: Record<string, string | number | null> | null | undefined,
+  map: Record<string, ListFieldValue> | null | undefined,
   allowedFieldIds?: Set<string>,
-): Record<string, string | number | null> | null {
+): Record<string, ListFieldValue> | null {
   if (!map || typeof map !== "object") return null
-  const result: Record<string, string | number | null> = {}
+  const result: Record<string, ListFieldValue> = {}
   let count = 0
 
   for (const [key, value] of Object.entries(map)) {
@@ -183,10 +313,326 @@ export function cleanCustomFields(
       if (!trimmed) continue
       result[key] = trimmed
       count++
+    } else if (Array.isArray(value)) {
+      const deduped: string[] = []
+      const seen = new Set<string>()
+      for (const entry of value) {
+        if (typeof entry !== "string") continue
+        const trimmed = entry.trim()
+        if (!trimmed || seen.has(trimmed)) continue
+        seen.add(trimmed)
+        deduped.push(trimmed)
+      }
+      if (deduped.length === 0) continue
+      result[key] = deduped
+      count++
     }
   }
 
   return count > 0 ? result : null
+}
+
+export function countMultiValuedItems(items: ListItem[], fieldId: string): number {
+  let count = 0
+  for (const item of items) {
+    const val = item.custom_fields?.[fieldId]
+    if (Array.isArray(val)) {
+      const unique = new Set(
+        val
+          .filter((v): v is string => typeof v === "string")
+          .map((v) => v.trim())
+          .filter(Boolean),
+      )
+      if (unique.size > 1) count++
+    }
+  }
+  return count
+}
+
+export function convertSelectFieldValues(
+  items: ListItem[],
+  fieldId: string,
+  toMultiple: boolean,
+): ListItem[] {
+  return items.map((item) => {
+    if (!item.custom_fields || !(fieldId in item.custom_fields)) return item
+    const nextVal = sanitizeCustomFieldValue("select", item.custom_fields[fieldId], toMultiple)
+    const nextMap: Record<string, ListFieldValue> = { ...item.custom_fields }
+    if (nextVal === null) {
+      delete nextMap[fieldId]
+    } else {
+      nextMap[fieldId] = nextVal
+    }
+    return {
+      ...item,
+      custom_fields: cleanCustomFields(nextMap),
+    }
+  })
+}
+
+export function removeSelectOptionFromItems(
+  items: ListItem[],
+  fieldId: string,
+  optionId: string,
+  multiple: boolean,
+): ListItem[] {
+  return items.map((item) => {
+    if (!item.custom_fields || !(fieldId in item.custom_fields)) return item
+    const raw = item.custom_fields[fieldId]
+    const nextMap: Record<string, ListFieldValue> = { ...item.custom_fields }
+    let changed = false
+
+    if (Array.isArray(raw)) {
+      const filtered = raw.filter((id) => id !== optionId)
+      if (filtered.length !== raw.length) {
+        changed = true
+        if (filtered.length === 0) {
+          delete nextMap[fieldId]
+        } else {
+          nextMap[fieldId] = multiple ? filtered : filtered[0]
+        }
+      }
+    } else if (raw === optionId) {
+      changed = true
+      delete nextMap[fieldId]
+    }
+
+    if (!changed) return item
+    return {
+      ...item,
+      custom_fields: cleanCustomFields(nextMap),
+    }
+  })
+}
+
+export function hasLegacyCategories(
+  listCategories?: ListCategory[] | null,
+  listItems?: ListItem[] | null,
+): boolean {
+  if (Array.isArray(listCategories) && listCategories.length > 0) {
+    return true
+  }
+  if (Array.isArray(listItems)) {
+    return listItems.some(
+      (item) =>
+        (typeof item.category_id === "string" && item.category_id.trim().length > 0) ||
+        (typeof item.category === "string" && item.category.trim().length > 0),
+    )
+  }
+  return false
+}
+
+function deterministicOptionId(name: string, existingIds: Set<string>): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32)
+  const base = `opt_${slug || "cat"}`
+  if (!existingIds.has(base)) return base
+  let suffix = 2
+  while (existingIds.has(`${base}_${suffix}`)) suffix++
+  return `${base}_${suffix}`
+}
+
+/**
+ * Deterministically and idempotently migrates legacy `list_categories` and
+ * `ListItem.category_id` / `ListItem.category` into a removable `"Category"`
+ * single-select field in `list_fields`.
+ *
+ * Lists with no categories and no categorized items are left untouched
+ * (no default Category field is created).
+ */
+export function migrateLegacyListData(input: {
+  list_fields?: ListField[] | null
+  list_items?: ListItem[] | null
+  list_categories?: ListCategory[] | null
+}): {
+  changed: boolean
+  list_fields: ListField[]
+  list_items: ListItem[]
+  list_categories: null
+} {
+  const existingFields: ListField[] = Array.isArray(input.list_fields)
+    ? input.list_fields.map((f) => ({
+        ...f,
+        multiple: f.type === "select" ? Boolean(f.multiple) : (f.multiple ?? null),
+        options:
+          f.type === "select" && Array.isArray(f.options)
+            ? f.options.map((o) => ({
+                id: o.id,
+                name: o.name,
+                color: o.color ?? null,
+                icon: o.icon ?? null,
+              }))
+            : (f.options ?? null),
+      }))
+    : []
+  const existingItems: ListItem[] = Array.isArray(input.list_items)
+    ? input.list_items.map((item) => ({ ...item }))
+    : []
+  const legacyCategories = Array.isArray(input.list_categories)
+    ? input.list_categories
+    : []
+
+  if (!hasLegacyCategories(legacyCategories, existingItems)) {
+    return {
+      changed: false,
+      list_fields: existingFields,
+      list_items: existingItems,
+      list_categories: null,
+    }
+  }
+
+  // Locate an existing migrated Category select field if present
+  const existingCatFieldIdx = existingFields.findIndex(
+    (f) =>
+      f.type === "select" &&
+      (f.id === MIGRATED_CATEGORY_FIELD_ID ||
+        f.name.trim().toLowerCase() === "category"),
+  )
+
+  const options: ListSelectOption[] =
+    existingCatFieldIdx >= 0 && Array.isArray(existingFields[existingCatFieldIdx].options)
+      ? existingFields[existingCatFieldIdx].options!.map((o) => ({ ...o }))
+      : []
+
+  const usedOptionIds = new Set(options.map((o) => o.id))
+
+  const findOption = (idOrName?: string | null, fallbackName?: string | null) => {
+    const idNeedle = idOrName?.trim()
+    const nameNeedle = fallbackName?.trim()
+    if (idNeedle) {
+      const byId = options.find((o) => o.id === idNeedle)
+      if (byId) return byId
+    }
+    if (nameNeedle) {
+      const byName = options.find(
+        (o) => o.name.toLowerCase() === nameNeedle.toLowerCase(),
+      )
+      if (byName) return byName
+    }
+    if (idNeedle) {
+      const byNameFromId = options.find(
+        (o) => o.name.toLowerCase() === idNeedle.toLowerCase(),
+      )
+      if (byNameFromId) return byNameFromId
+    }
+    return undefined
+  }
+
+  for (const cat of legacyCategories) {
+    const name = typeof cat?.name === "string" ? cat.name.trim() : ""
+    if (!name) continue
+    const existing = findOption(cat.id, name)
+    if (existing) continue
+    const optId =
+      typeof cat.id === "string" && cat.id.trim() && !usedOptionIds.has(cat.id.trim())
+        ? cat.id.trim()
+        : deterministicOptionId(name, usedOptionIds)
+    usedOptionIds.add(optId)
+    options.push({
+      id: optId,
+      name,
+      color: typeof cat.color === "string" && cat.color ? cat.color : getNextSelectOptionColor(options.length),
+      icon: typeof cat.icon === "string" && cat.icon ? cat.icon : "Tag",
+    })
+  }
+
+  // Ensure any orphan item.category_id / item.category values also become options
+  for (const item of existingItems) {
+    const rawId = typeof item.category_id === "string" ? item.category_id.trim() : ""
+    const rawName = typeof item.category === "string" ? item.category.trim() : ""
+    if (!rawId && !rawName) continue
+    if (findOption(rawId, rawName)) continue
+    const label = rawName || rawId
+    const optId =
+      rawId && !usedOptionIds.has(rawId)
+        ? rawId
+        : deterministicOptionId(label, usedOptionIds)
+    usedOptionIds.add(optId)
+    options.push({
+      id: optId,
+      name: label,
+      color: getNextSelectOptionColor(options.length),
+      icon: "Tag",
+    })
+  }
+
+  let nextFields: ListField[]
+  let categoryField: ListField
+
+  if (existingCatFieldIdx >= 0) {
+    categoryField = {
+      ...existingFields[existingCatFieldIdx],
+      options,
+    }
+    nextFields = existingFields.map((f, idx) =>
+      idx === existingCatFieldIdx ? categoryField : f,
+    )
+  } else {
+    const fieldId = existingFields.some((f) => f.id === MIGRATED_CATEGORY_FIELD_ID)
+      ? `${MIGRATED_CATEGORY_FIELD_ID}_legacy`
+      : MIGRATED_CATEGORY_FIELD_ID
+    const fieldName = existingFields.some(
+      (f) => f.name.trim().toLowerCase() === "category",
+    )
+      ? "Category (Migrated)"
+      : "Category"
+
+    categoryField = {
+      id: fieldId,
+      name: fieldName,
+      type: "select",
+      order: 0,
+      multiple: false,
+      options,
+    }
+    const sortedExisting = [...existingFields].sort((a, b) => a.order - b.order)
+    nextFields = [categoryField, ...sortedExisting].map((f, idx) => ({
+      ...f,
+      order: idx,
+    }))
+  }
+
+  const nextItems: ListItem[] = existingItems.map((item) => {
+    const rawId = typeof item.category_id === "string" ? item.category_id.trim() : ""
+    const rawName = typeof item.category === "string" ? item.category.trim() : ""
+    const matched = rawId || rawName ? findOption(rawId, rawName) : undefined
+
+    const nextCustomMap: Record<string, ListFieldValue> = {
+      ...(item.custom_fields || {}),
+    }
+
+    if (matched) {
+      const existingVal = nextCustomMap[categoryField.id]
+      const hasExisting =
+        existingVal !== null &&
+        existingVal !== undefined &&
+        !(typeof existingVal === "string" && !existingVal.trim()) &&
+        !(Array.isArray(existingVal) && existingVal.length === 0)
+
+      if (!hasExisting) {
+        nextCustomMap[categoryField.id] = categoryField.multiple
+          ? [matched.id]
+          : matched.id
+      }
+    }
+
+    return {
+      ...item,
+      category_id: null,
+      category: null,
+      custom_fields: cleanCustomFields(nextCustomMap),
+    }
+  })
+
+  return {
+    changed: true,
+    list_fields: nextFields,
+    list_items: nextItems,
+    list_categories: null,
+  }
 }
 
 function cleanOptionalText(val: unknown): string | null {
@@ -247,7 +693,7 @@ export function getMatchingLinkPreview(
 
 export function reconcileItemLinkPreviews(
   item: ListItem,
-  nextCustomFields: Record<string, string | number | null> | null | undefined,
+  nextCustomFields: Record<string, ListFieldValue> | null | undefined,
   fields: ListField[],
 ): Record<string, LinkFieldPreview> | null {
   if (!item.link_previews || !nextCustomFields) return null
@@ -270,24 +716,11 @@ export function reconcileItemLinkPreviews(
   return cleanLinkPreviews(kept, linkFieldIds)
 }
 
-function getCategoryName(item: ListItem, categories: ListCategory[]): string | null {
-  if (item.category_id) {
-    const found = categories.find((c) => c.id === item.category_id)
-    if (found) return found.name
-  }
-  if (item.category) {
-    const found = categories.find((c) => c.name === item.category || c.id === item.category)
-    return found ? found.name : item.category
-  }
-  return null
-}
-
 export function compareListItems(
   a: ListItem,
   b: ListItem,
   sortKey: string,
   direction: "asc" | "desc",
-  categories: ListCategory[],
   fields: ListField[],
 ): number {
   const dir = direction === "asc" ? 1 : -1
@@ -320,17 +753,6 @@ export function compareListItems(
     return a.order - b.order
   }
 
-  if (sortKey === "category") {
-    const catA = getCategoryName(a, categories)
-    const catB = getCategoryName(b, categories)
-    if (catA === null && catB === null) return a.order - b.order
-    if (catA === null) return 1
-    if (catB === null) return -1
-    const cmp = catA.localeCompare(catB, undefined, { sensitivity: "base" })
-    if (cmp !== 0) return cmp * dir
-    return a.order - b.order
-  }
-
   if (sortKey === "date_created") {
     const timeA = new Date(a.date_created).getTime()
     const timeB = new Date(b.date_created).getTime()
@@ -343,8 +765,21 @@ export function compareListItems(
     const field = fields.find((f) => f.id === fieldId)
     if (!field) return a.order - b.order
 
-    const valA = sanitizeCustomFieldValue(field.type, a.custom_fields?.[fieldId])
-    const valB = sanitizeCustomFieldValue(field.type, b.custom_fields?.[fieldId])
+    if (field.type === "select") {
+      const optsA = resolveSelectOptions(field, a.custom_fields?.[fieldId])
+      const optsB = resolveSelectOptions(field, b.custom_fields?.[fieldId])
+      const labelA = optsA.length > 0 ? optsA.map((o) => o.name).join(", ") : null
+      const labelB = optsB.length > 0 ? optsB.map((o) => o.name).join(", ") : null
+      if (labelA === null && labelB === null) return a.order - b.order
+      if (labelA === null) return 1
+      if (labelB === null) return -1
+      const cmp = labelA.localeCompare(labelB, undefined, { sensitivity: "base" })
+      if (cmp !== 0) return cmp * dir
+      return a.order - b.order
+    }
+
+    const valA = sanitizeCustomFieldValue(field, a.custom_fields?.[fieldId])
+    const valB = sanitizeCustomFieldValue(field, b.custom_fields?.[fieldId])
 
     if (valA === null && valB === null) return a.order - b.order
     if (valA === null) return 1
@@ -364,7 +799,6 @@ export function compareListItems(
     }
 
     if (field.type === "image") {
-      // Both items have an image when reaching here
       const cmp = String(valA).localeCompare(String(valB), undefined, { sensitivity: "base" })
       if (cmp !== 0) return cmp * dir
       return a.order - b.order

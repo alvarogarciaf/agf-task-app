@@ -1,4 +1,5 @@
-import type { ListItem, Task } from "@/lib/types"
+import type { ListFieldValue, ListItem, Task } from "@/lib/types"
+import { migrateLegacyListData } from "@/lib/list-field-utils"
 
 /**
  * Builds an identical copy of a task or note with a `[DUP] ` description prefix,
@@ -13,18 +14,29 @@ export function buildDuplicatedTask(source: Task, defaultUrgencyId = "u_low"): T
 
   const isNote = plain.type === "note"
 
-  const duplicatedListItems: ListItem[] | null = Array.isArray(plain.list_items)
-    ? plain.list_items.map((item) => ({
+  const migrated = plain.is_list
+    ? migrateLegacyListData({
+        list_fields: plain.list_fields,
+        list_items: plain.list_items,
+        list_categories: plain.list_categories,
+      })
+    : null
+
+  const sourceListItems = migrated ? migrated.list_items : plain.list_items
+  const sourceListFields = migrated ? migrated.list_fields : plain.list_fields
+
+  const duplicatedListItems: ListItem[] | null = Array.isArray(sourceListItems)
+    ? sourceListItems.map((item) => ({
         id: crypto.randomUUID(),
         description: item.description,
         status: item.status === "Done" ? "Done" : "Open",
         order: typeof item.order === "number" ? item.order : 0,
         date_created: item.date_created,
-        category_id: item.category_id ?? null,
-        category: item.category ?? null,
+        category_id: null,
+        category: null,
         details: item.details ?? null,
         custom_fields: item.custom_fields
-          ? (JSON.parse(JSON.stringify(item.custom_fields)) as Record<string, string | number | null>)
+          ? (JSON.parse(JSON.stringify(item.custom_fields)) as Record<string, ListFieldValue>)
           : null,
         link_previews: item.link_previews
           ? (JSON.parse(JSON.stringify(item.link_previews)) as ListItem["link_previews"])
@@ -56,11 +68,9 @@ export function buildDuplicatedTask(source: Task, defaultUrgencyId = "u_low"): T
     order: typeof plain.order === "number" ? plain.order : 0,
     is_list: plain.is_list ?? null,
     list_items: duplicatedListItems,
-    list_categories: Array.isArray(plain.list_categories)
-      ? JSON.parse(JSON.stringify(plain.list_categories))
-      : null,
-    list_fields: Array.isArray(plain.list_fields)
-      ? JSON.parse(JSON.stringify(plain.list_fields))
+    list_categories: null,
+    list_fields: Array.isArray(sourceListFields)
+      ? JSON.parse(JSON.stringify(sourceListFields))
       : null,
     is_public: false,
     public_id: null,

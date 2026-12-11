@@ -1,5 +1,4 @@
 "use client"
-import { ICON_OPTIONS, COLOR_PALETTE } from "@/lib/constants"
 
 import React, { useState, useRef, useCallback, useEffect, useMemo } from "react"
 import { nanoid } from "nanoid"
@@ -25,12 +24,10 @@ import {
   ArrowUpRight,
   GripVertical,
   Plus,
-  Circle,
   MoreVertical,
   Trash2,
   RotateCcw,
   Columns3,
-  Settings2,
   Check,
   Tag,
   List,
@@ -40,29 +37,39 @@ import {
   Link2,
   ExternalLink,
   Calendar,
+  ChevronDown,
+  Circle,
 } from "lucide-react"
+import { toast } from "sonner"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { IconPicker } from "@/components/icon-picker"
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { useDatabase } from "@/components/db-provider"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import { fetchLinkPreviewMetadata } from "@/lib/link-preview-client"
 import {
+  MIGRATED_CATEGORY_FIELD_ID,
   cleanCustomFields,
   cleanLinkPreviews,
+  convertSelectFieldValues,
   formatDateValue,
   formatLinkLabel,
   formatNumberValue,
   getMatchingLinkPreview,
+  getNextSelectOptionColor,
   getSafeHref,
+  getSelectedOptionIds,
+  isSingleSelectField,
+  migrateLegacyListData,
   reconcileItemLinkPreviews,
+  removeSelectOptionFromItems,
+  resolveSelectOptions,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils"
 import {
@@ -70,6 +77,8 @@ import {
   FieldsManagerModal,
   ImageLightboxDialog,
   ImageThumbnail,
+  SelectOptionBadge,
+  SelectOptionIcon,
 } from "@/components/list-field-inputs"
 import {
   ListItemDetailDialog,
@@ -77,7 +86,13 @@ import {
 } from "@/components/list-item-detail-dialog"
 import { ListCardsView } from "@/components/list-cards-view"
 import { ListTableView } from "@/components/list-table-view"
-import type { ListItem, ListCategory, ListField } from "@/lib/types"
+import type {
+  ListCategory,
+  ListField,
+  ListFieldValue,
+  ListItem,
+  ListSelectOption,
+} from "@/lib/types"
 
 const MAX_ITEMS = 200
 
@@ -85,18 +100,16 @@ const MAX_ITEMS = 200
 
 function SortableListRow({
   item,
-  categoryDef,
-  showCategoryIcon,
   fields = [],
+  hiddenFieldId,
   onToggleStatus,
   onDelete,
   onEdit,
   onPreviewImage,
 }: {
   item: ListItem
-  categoryDef?: ListCategory
-  showCategoryIcon?: boolean
   fields?: ListField[]
+  hiddenFieldId?: string | null
   onToggleStatus: (id: string) => void
   onDelete: (id: string) => void
   onEdit: () => void
@@ -116,18 +129,30 @@ function SortableListRow({
   const [menuOpen, setMenuOpen] = useState(false)
   const isDone = item.status === "Done"
 
-  const CatIcon = categoryDef?.icon ? ICON_OPTIONS.find(o => o.name === categoryDef?.icon)?.icon || Tag : Tag
-
   const populatedMetaFields = useMemo(() => {
     if (!fields.length || !item.custom_fields) return []
-    const entries: { field: ListField; value: string | number }[] = []
+    const entries: (
+      | { kind: "select"; field: ListField; options: ListSelectOption[] }
+      | { kind: "scalar"; field: ListField; value: string | number }
+    )[] = []
+
     for (const field of fields) {
       if (field.type === "image") continue
-      const val = sanitizeCustomFieldValue(field.type, item.custom_fields[field.id])
-      if (val !== null) entries.push({ field, value: val })
+      if (hiddenFieldId && field.id === hiddenFieldId) continue
+      if (field.type === "select") {
+        const opts = resolveSelectOptions(field, item.custom_fields[field.id])
+        if (opts.length > 0) {
+          entries.push({ kind: "select", field, options: opts })
+        }
+        continue
+      }
+      const val = sanitizeCustomFieldValue(field, item.custom_fields[field.id])
+      if (val !== null && !Array.isArray(val)) {
+        entries.push({ kind: "scalar", field, value: val })
+      }
     }
     return entries
-  }, [fields, item.custom_fields])
+  }, [fields, item.custom_fields, hiddenFieldId])
 
   const populatedImageFields = useMemo(() => {
     if (!fields.length || !item.custom_fields) return []
@@ -189,7 +214,7 @@ function SortableListRow({
           <span
             className={cn(
               "mt-0.5 truncate text-xs text-muted-foreground",
-              isDone && "opacity-60"
+              isDone && "opacity-60",
             )}
           >
             {item.details}
@@ -198,11 +223,29 @@ function SortableListRow({
         {populatedMetaFields.length > 0 && (
           <div
             className={cn(
-              "mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1",
+              "mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5",
               isDone && "opacity-65",
             )}
           >
-            {populatedMetaFields.map(({ field, value }) => {
+            {populatedMetaFields.map((entry) => {
+              if (entry.kind === "select") {
+                return (
+                  <span
+                    key={entry.field.id}
+                    className="inline-flex flex-wrap items-center gap-1 text-xs"
+                  >
+                    <span className="font-medium text-muted-foreground">
+                      {entry.field.name}:
+                    </span>
+                    {entry.options.map((opt) => (
+                      <SelectOptionBadge key={opt.id} option={opt} size="xs" />
+                    ))}
+                  </span>
+                )
+              }
+
+              const { field, value } = entry
+
               if (field.type === "number") {
                 return (
                   <span
@@ -293,20 +336,6 @@ function SortableListRow({
         </div>
       )}
 
-      {item.category && showCategoryIcon && (
-        <div 
-          className="mt-0.5 flex h-5 w-5 md:h-6 md:w-6 shrink-0 items-center justify-center rounded-sm border"
-          style={{
-            color: categoryDef?.color || "var(--muted-foreground)",
-            borderColor: categoryDef?.color || "var(--border)",
-            backgroundColor: categoryDef?.color ? `color-mix(in oklch, ${categoryDef.color} 10%, transparent)` : "var(--muted)"
-          }}
-          title={item.category}
-        >
-          <CatIcon className="h-3 w-3 md:h-4 md:w-4" />
-        </div>
-      )}
-
       <button
         type="button"
         onClick={(e) => {
@@ -369,11 +398,10 @@ type StatusFilter = "all" | "open" | "done"
 
 export function ListEditor({
   listId,
-  items,
+  items: rawItems,
   onChange,
-  categories = [],
-  onCategoriesChange = () => {},
-  fields = [],
+  categories: legacyCategories = [],
+  fields: rawFields = [],
   onFieldsChange = () => {},
   onBatchChange,
   onBackgroundItemsUpdate,
@@ -382,13 +410,13 @@ export function ListEditor({
   listId?: string
   items: ListItem[]
   onChange: (items: ListItem[]) => void
+  /** @deprecated Legacy categories passed only for seamless read-time migration */
   categories?: ListCategory[]
-  onCategoriesChange?: (cats: ListCategory[]) => void
   fields?: ListField[]
   onFieldsChange?: (fields: ListField[]) => void
   onBatchChange?: (patch: {
     list_items?: ListItem[]
-    list_categories?: ListCategory[]
+    list_categories?: ListCategory[] | null
     list_fields?: ListField[]
   }) => void
   onBackgroundItemsUpdate?: (updater: (prevItems: ListItem[]) => ListItem[]) => void
@@ -396,14 +424,46 @@ export function ListEditor({
 }) {
   const db = useDatabase()
   const isMobile = useIsMobile()
+
+  // Normalize any unmigrated legacy list_categories (e.g. pulled onto a fresh device)
+  const normalizedData = useMemo(
+    () =>
+      migrateLegacyListData({
+        list_fields: rawFields,
+        list_items: rawItems,
+        list_categories: legacyCategories,
+      }),
+    [rawFields, rawItems, legacyCategories],
+  )
+
+  const fields = normalizedData.list_fields
+  const items = normalizedData.list_items
+  const hadLegacyCategories = normalizedData.changed
+
+  const sortedFields = useMemo(
+    () => [...fields].sort((a, b) => a.order - b.order),
+    [fields],
+  )
+
+  const singleSelectFields = useMemo(
+    () => sortedFields.filter(isSingleSelectField),
+    [sortedFields],
+  )
+
   const [filter, setFilter] = useState<StatusFilter>("open")
-  const [isGrouped, setIsGrouped] = useState(() => {
+  const [groupByFieldId, setGroupByFieldId] = useState<string | null>(() => {
     if (typeof window !== "undefined" && listId) {
-      const stored = localStorage.getItem(`list_grouped_${listId}`)
-      if (stored !== null) return stored === "true"
+      const stored = localStorage.getItem(`list_group_by_${listId}`)
+      if (stored !== null) return stored || null
+      // Backward compatibility with legacy boolean grouping toggle
+      const legacyGrouped = localStorage.getItem(`list_grouped_${listId}`)
+      if (legacyGrouped === "true") {
+        return MIGRATED_CATEGORY_FIELD_ID
+      }
     }
-    return false
+    return null
   })
+
   const [viewMode, setViewMode] = useState<ListViewMode>(() => {
     if (typeof window !== "undefined" && listId) {
       const stored = localStorage.getItem(`list_view_mode_${listId}`)
@@ -414,11 +474,23 @@ export function ListEditor({
 
   const effectiveViewMode: ListViewMode = isMobile && viewMode === "table" ? "list" : viewMode
 
+  const activeGroupByField = useMemo(() => {
+    if (!groupByFieldId) return null
+    return singleSelectFields.find((f) => f.id === groupByFieldId) ?? null
+  }, [groupByFieldId, singleSelectFields])
+
+  // Clear persisted group-by if the target field was deleted or switched to multi-select
+  useEffect(() => {
+    if (groupByFieldId && !activeGroupByField) {
+      setGroupByFieldId(null)
+    }
+  }, [groupByFieldId, activeGroupByField])
+
   useEffect(() => {
     if (listId) {
-      localStorage.setItem(`list_grouped_${listId}`, isGrouped.toString())
+      localStorage.setItem(`list_group_by_${listId}`, activeGroupByField?.id ?? "")
     }
-  }, [isGrouped, listId])
+  }, [activeGroupByField, listId])
 
   useEffect(() => {
     if (listId) {
@@ -430,36 +502,65 @@ export function ListEditor({
     onViewModeChange?.(effectiveViewMode)
   }, [effectiveViewMode, onViewModeChange])
 
-  const [showCategoriesModal, setShowCategoriesModal] = useState(false)
-  const [editingCategory, setEditingCategory] = useState<ListCategory | null>(null)
   const [showFieldsModal, setShowFieldsModal] = useState(false)
   const [showAddFieldModal, setShowAddFieldModal] = useState(false)
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title?: string } | null>(null)
 
   // States for Item Modal
-  const [addingToCategory, setAddingToCategory] = useState<string | null | undefined>(undefined)
+  const [addingInitialValues, setAddingInitialValues] = useState<
+    Record<string, ListFieldValue> | null | undefined
+  >(undefined)
   const [editingItem, setEditingItem] = useState<ListItem | null>(null)
-
-  const sortedFields = useMemo(
-    () => [...fields].sort((a, b) => a.order - b.order),
-    [fields],
-  )
 
   const commitBatch = useCallback(
     (patch: {
       list_items?: ListItem[]
-      list_categories?: ListCategory[]
+      list_categories?: ListCategory[] | null
       list_fields?: ListField[]
     }) => {
+      const finalPatch: {
+        list_items?: ListItem[]
+        list_categories?: ListCategory[] | null
+        list_fields?: ListField[]
+      } = { ...patch }
+
+      // If this list still had legacy categories in DB, flush the migrated structure cleanly
+      if (hadLegacyCategories) {
+        if (finalPatch.list_fields === undefined) finalPatch.list_fields = fields
+        if (finalPatch.list_items === undefined) finalPatch.list_items = items
+        finalPatch.list_categories = null
+      }
+
       if (onBatchChange) {
-        onBatchChange(patch)
+        onBatchChange(finalPatch)
         return
       }
-      if (patch.list_categories !== undefined) onCategoriesChange(patch.list_categories)
-      if (patch.list_fields !== undefined) onFieldsChange(patch.list_fields)
-      if (patch.list_items !== undefined) onChange(patch.list_items)
+      if (finalPatch.list_fields !== undefined) onFieldsChange(finalPatch.list_fields)
+      if (finalPatch.list_items !== undefined) onChange(finalPatch.list_items)
     },
-    [onBatchChange, onCategoriesChange, onFieldsChange, onChange],
+    [hadLegacyCategories, fields, items, onBatchChange, onFieldsChange, onChange],
+  )
+
+  const commitItems = useCallback(
+    (nextItems: ListItem[]) => {
+      if (hadLegacyCategories) {
+        commitBatch({ list_items: nextItems })
+      } else {
+        onChange(nextItems)
+      }
+    },
+    [hadLegacyCategories, commitBatch, onChange],
+  )
+
+  const commitFields = useCallback(
+    (nextFields: ListField[]) => {
+      if (hadLegacyCategories) {
+        commitBatch({ list_fields: nextFields })
+      } else {
+        onFieldsChange(nextFields)
+      }
+    },
+    [hadLegacyCategories, commitBatch, onFieldsChange],
   )
 
   const sensors = useSensors(
@@ -468,72 +569,36 @@ export function ListEditor({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
-  const getCategoryDef = useCallback(
-    (item: ListItem) => {
-      if (item.category_id) {
-        const found = categories.find((c) => c.id === item.category_id)
-        if (found) return found
-      }
-      if (item.category) {
-        return categories.find((c) => c.name === item.category || c.id === item.category)
-      }
-      return undefined
-    },
-    [categories],
-  )
-
-  const resolveCategory = useCallback(
-    (
-      categoryId: string | null,
-      newCategoryName?: string | null,
-    ): { id: string | null; name: string | null; nextCategories?: ListCategory[] } => {
-      if (newCategoryName && newCategoryName.trim()) {
-        const trimmed = newCategoryName.trim()
-        const existing = categories.find((c) => c.name.toLowerCase() === trimmed.toLowerCase())
-        if (existing) {
-          return { id: existing.id, name: existing.name }
-        }
-        const newCat: ListCategory = {
-          id: nanoid(),
-          name: trimmed,
-          color: COLOR_PALETTE[categories.length % COLOR_PALETTE.length],
-          icon: "Tag",
-        }
-        return { id: newCat.id, name: newCat.name, nextCategories: [...categories, newCat] }
-      }
-      if (categoryId) {
-        const cat = categories.find((c) => c.id === categoryId)
-        return { id: categoryId, name: cat ? cat.name : null }
-      }
-      return { id: null, name: null }
-    },
-    [categories],
-  )
-
   const handleReorderItems = useCallback(
-    (activeId: string, overId: string, targetCategoryId?: string | null) => {
+    (activeId: string, overId: string, targetGroupOptionId?: string | null) => {
       const oldIndex = items.findIndex((i) => i.id === activeId)
       const newIndex = items.findIndex((i) => i.id === overId)
       if (oldIndex === -1 || newIndex === -1) return
 
       let reordered = arrayMove(items, oldIndex, newIndex)
 
-      if (targetCategoryId !== undefined) {
-        const targetCatDef = targetCategoryId
-          ? categories.find((c) => c.id === targetCategoryId)
-          : undefined
-        const resolvedId = targetCatDef ? targetCatDef.id : null
-        const resolvedName = targetCatDef ? targetCatDef.name : null
-        reordered = reordered.map((item) =>
-          item.id === activeId
-            ? { ...item, category_id: resolvedId, category: resolvedName }
-            : item,
-        )
+      if (activeGroupByField && targetGroupOptionId !== undefined) {
+        const fieldId = activeGroupByField.id
+        reordered = reordered.map((item) => {
+          if (item.id !== activeId) return item
+          const nextMap: Record<string, ListFieldValue> = {
+            ...(item.custom_fields || {}),
+          }
+          if (targetGroupOptionId) {
+            nextMap[fieldId] = targetGroupOptionId
+          } else {
+            delete nextMap[fieldId]
+          }
+          return {
+            ...item,
+            custom_fields: cleanCustomFields(nextMap),
+          }
+        })
       }
 
-      onChange(reordered.map((item, idx) => ({ ...item, order: idx })))
+      commitItems(reordered.map((item, idx) => ({ ...item, order: idx })))
     },
-    [items, categories, onChange],
+    [items, activeGroupByField, commitItems],
   )
 
   const handleDragEnd = useCallback(
@@ -542,75 +607,63 @@ export function ListEditor({
       if (!over || active.id === over.id) return
       const activeId = String(active.id)
       const overId = String(over.id)
-      let targetCategoryId: string | null | undefined = undefined
-      if (isGrouped) {
+      let targetGroupOptionId: string | null | undefined = undefined
+      if (activeGroupByField) {
         const targetItem = items.find((i) => i.id === overId)
         if (targetItem) {
-          const targetCatDef = getCategoryDef(targetItem)
-          targetCategoryId = targetCatDef ? targetCatDef.id : null
+          const opt = resolveSelectOptions(
+            activeGroupByField,
+            targetItem.custom_fields?.[activeGroupByField.id],
+          )[0]
+          targetGroupOptionId = opt ? opt.id : null
         }
       }
-      handleReorderItems(activeId, overId, targetCategoryId)
+      handleReorderItems(activeId, overId, targetGroupOptionId)
     },
-    [items, isGrouped, getCategoryDef, handleReorderItems],
+    [items, activeGroupByField, handleReorderItems],
   )
 
   const handleToggleStatus = useCallback(
     (id: string) => {
-      onChange(
+      commitItems(
         items.map((item) =>
           item.id === id ? { ...item, status: item.status === "Done" ? "Open" : "Done" } : item,
         ),
       )
     },
-    [items, onChange],
+    [items, commitItems],
   )
 
   const handleDelete = useCallback(
     (id: string) => {
-      onChange(items.filter((item) => item.id !== id))
+      commitItems(items.filter((item) => item.id !== id))
     },
-    [items, onChange],
+    [items, commitItems],
   )
 
   const handleUpdateItem = useCallback(
     (id: string, patch: Partial<ListItem>) => {
-      onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)))
+      commitItems(items.map((item) => (item.id === id ? { ...item, ...patch } : item)))
     },
-    [items, onChange],
-  )
-
-  const handleSelectItemCategory = useCallback(
-    (itemId: string, categoryId: string | null, newCategoryName?: string | null) => {
-      const { id: finalCatId, name: finalCatName, nextCategories } = resolveCategory(
-        categoryId,
-        newCategoryName,
-      )
-      const nextItems = items.map((item) =>
-        item.id === itemId
-          ? { ...item, category_id: finalCatId, category: finalCatName }
-          : item,
-      )
-      if (nextCategories) {
-        commitBatch({ list_categories: nextCategories, list_items: nextItems })
-      } else {
-        onChange(nextItems)
-      }
-    },
-    [items, resolveCategory, commitBatch, onChange],
+    [items, commitItems],
   )
 
   const handleUpdateItemCustomField = useCallback(
-    (itemId: string, fieldId: string, value: string | number | null) => {
+    (itemId: string, fieldId: string, value: ListFieldValue) => {
       const field = fields.find((f) => f.id === fieldId)
-      const sanitized = field ? sanitizeCustomFieldValue(field.type, value) : value
-      onChange(
+      const sanitized = field ? sanitizeCustomFieldValue(field, value) : value
+      commitItems(
         items.map((item) => {
           if (item.id !== itemId) return item
-          const nextMap: Record<string, string | number | null> = {
+          const nextMap: Record<string, ListFieldValue> = {
             ...(item.custom_fields || {}),
           }
-          if (sanitized === null || sanitized === undefined || sanitized === "") {
+          if (
+            sanitized === null ||
+            sanitized === undefined ||
+            sanitized === "" ||
+            (Array.isArray(sanitized) && sanitized.length === 0)
+          ) {
             delete nextMap[fieldId]
           } else {
             nextMap[fieldId] = sanitized
@@ -631,23 +684,77 @@ export function ListEditor({
         }),
       )
     },
-    [fields, items, onChange],
+    [fields, items, commitItems],
+  )
+
+  const handleCreateAndSelectOption = useCallback(
+    (itemId: string, fieldId: string, rawOptionName: string) => {
+      const trimmed = rawOptionName.trim()
+      if (!trimmed) return
+      const field = fields.find((f) => f.id === fieldId && f.type === "select")
+      if (!field) return
+
+      const currentOptions = field.options ?? []
+      let targetOption = currentOptions.find(
+        (o) => o.name.toLowerCase() === trimmed.toLowerCase(),
+      )
+      let nextFields = fields
+      if (!targetOption) {
+        targetOption = {
+          id: nanoid(),
+          name: trimmed,
+          color: getNextSelectOptionColor(currentOptions.length),
+          icon: "Tag",
+        }
+        nextFields = fields.map((f) =>
+          f.id === fieldId ? { ...f, options: [...currentOptions, targetOption!] } : f,
+        )
+      }
+
+      const nextItems = items.map((item) => {
+        if (item.id !== itemId) return item
+        const nextMap: Record<string, ListFieldValue> = {
+          ...(item.custom_fields || {}),
+        }
+        if (field.multiple) {
+          const existingIds = getSelectedOptionIds(field, nextMap[fieldId])
+          const nextIds = existingIds.includes(targetOption!.id)
+            ? existingIds
+            : [...existingIds, targetOption!.id]
+          nextMap[fieldId] = nextIds
+        } else {
+          nextMap[fieldId] = targetOption!.id
+        }
+        return {
+          ...item,
+          custom_fields: cleanCustomFields(nextMap),
+        }
+      })
+
+      commitBatch({ list_fields: nextFields, list_items: nextItems })
+    },
+    [fields, items, commitBatch],
+  )
+
+  const mergeUpdatedFieldOptions = useCallback(
+    (updatedFieldOptions?: Record<string, ListSelectOption[]>): ListField[] | null => {
+      if (!updatedFieldOptions || Object.keys(updatedFieldOptions).length === 0) {
+        return null
+      }
+      return fields.map((f) =>
+        f.type === "select" && updatedFieldOptions[f.id]
+          ? { ...f, options: updatedFieldOptions[f.id] }
+          : f,
+      )
+    },
+    [fields],
   )
 
   const handleRename = useCallback(
     (id: string, payload: ListItemSavePayload) => {
-      const {
-        description,
-        status,
-        categoryId,
-        details,
-        newCategoryName,
-        customFields,
-      } = payload
-      const { id: finalCatId, name: finalCatName, nextCategories } = resolveCategory(
-        categoryId,
-        newCategoryName,
-      )
+      const { description, status, details, customFields, updatedFieldOptions } = payload
+      const nextFields = mergeUpdatedFieldOptions(updatedFieldOptions)
+      const effectiveFields = nextFields ?? fields
       const cleanedCustomFields = cleanCustomFields(customFields)
       const nextItems = items.map((item) =>
         item.id === id
@@ -655,41 +762,38 @@ export function ListEditor({
               ...item,
               description,
               status,
-              category_id: finalCatId,
-              category: finalCatName,
               details,
+              category_id: null,
+              category: null,
               custom_fields: cleanedCustomFields,
               link_previews: reconcileItemLinkPreviews(
                 item,
                 cleanedCustomFields,
-                fields,
+                effectiveFields,
               ),
             }
           : item,
       )
-      if (nextCategories) {
-        commitBatch({ list_categories: nextCategories, list_items: nextItems })
+      if (nextFields) {
+        commitBatch({ list_fields: nextFields, list_items: nextItems })
       } else {
-        onChange(nextItems)
+        commitItems(nextItems)
       }
     },
-    [items, fields, onChange, resolveCategory, commitBatch],
+    [items, fields, mergeUpdatedFieldOptions, commitBatch, commitItems],
   )
 
   const handleAdd = useCallback(
     (payload: ListItemSavePayload) => {
       const {
         description,
-        categoryId,
         details,
-        newCategoryName,
         existingItemId,
         customFields,
+        updatedFieldOptions,
       } = payload
-      const { id: finalCatId, name: finalCatName, nextCategories } = resolveCategory(
-        categoryId,
-        newCategoryName,
-      )
+      const nextFields = mergeUpdatedFieldOptions(updatedFieldOptions)
+      const effectiveFields = nextFields ?? fields
       const cleanedCustomFields = cleanCustomFields(customFields)
 
       if (existingItemId) {
@@ -699,24 +803,24 @@ export function ListEditor({
                 ...item,
                 status: "Open" as const,
                 description,
-                category_id: finalCatId,
-                category: finalCatName,
                 details,
+                category_id: null,
+                category: null,
                 custom_fields: cleanedCustomFields,
                 link_previews: reconcileItemLinkPreviews(
                   item,
                   cleanedCustomFields,
-                  fields,
+                  effectiveFields,
                 ),
               }
             : item,
         )
-        if (nextCategories) {
-          commitBatch({ list_categories: nextCategories, list_items: nextItems })
+        if (nextFields) {
+          commitBatch({ list_fields: nextFields, list_items: nextItems })
         } else {
-          onChange(nextItems)
+          commitItems(nextItems)
         }
-        setAddingToCategory(undefined)
+        setAddingInitialValues(undefined)
         return
       }
 
@@ -729,42 +833,42 @@ export function ListEditor({
         status: "Open",
         order: items.length,
         date_created: now,
-        category_id: finalCatId,
-        category: finalCatName,
+        category_id: null,
+        category: null,
         details,
         custom_fields: cleanedCustomFields,
         link_previews: null,
       }
       const nextItems = [...items, newItem]
-      if (nextCategories) {
-        commitBatch({ list_categories: nextCategories, list_items: nextItems })
+      if (nextFields) {
+        commitBatch({ list_fields: nextFields, list_items: nextItems })
       } else {
-        onChange(nextItems)
+        commitItems(nextItems)
       }
-      setAddingToCategory(undefined)
+      setAddingInitialValues(undefined)
     },
-    [items, fields, onChange, resolveCategory, commitBatch],
+    [items, fields, mergeUpdatedFieldOptions, commitBatch, commitItems],
   )
 
   const handleAddField = useCallback(
     (field: ListField) => {
-      onFieldsChange([...fields, field])
+      commitFields([...fields, field])
     },
-    [fields, onFieldsChange],
+    [fields, commitFields],
   )
 
   const handleRenameField = useCallback(
     (fieldId: string, name: string) => {
-      onFieldsChange(fields.map((f) => (f.id === fieldId ? { ...f, name } : f)))
+      commitFields(fields.map((f) => (f.id === fieldId ? { ...f, name } : f)))
     },
-    [fields, onFieldsChange],
+    [fields, commitFields],
   )
 
   const handleReorderFields = useCallback(
     (reordered: ListField[]) => {
-      onFieldsChange(reordered.map((f, idx) => ({ ...f, order: idx })))
+      commitFields(reordered.map((f, idx) => ({ ...f, order: idx })))
     },
-    [onFieldsChange],
+    [commitFields],
   )
 
   const handleDeleteField = useCallback(
@@ -798,9 +902,80 @@ export function ListEditor({
           link_previews: nextPreviews,
         }
       })
+      if (groupByFieldId === fieldId) {
+        setGroupByFieldId(null)
+      }
+      commitBatch({ list_fields: nextFields, list_items: nextItems })
+    },
+    [fields, items, groupByFieldId, commitBatch],
+  )
+
+  const handleToggleSelectMultiple = useCallback(
+    (fieldId: string, multiple: boolean) => {
+      const targetField = fields.find((f) => f.id === fieldId && f.type === "select")
+      if (!targetField) return
+      const nextFields = fields.map((f) =>
+        f.id === fieldId ? { ...f, multiple } : f,
+      )
+      const nextItems = convertSelectFieldValues(items, fieldId, multiple)
+      if (multiple && groupByFieldId === fieldId) {
+        setGroupByFieldId(null)
+      }
+      commitBatch({ list_fields: nextFields, list_items: nextItems })
+      toast.success(
+        multiple
+          ? `"${targetField.name}" switched to Multi-select`
+          : `"${targetField.name}" switched to Single select`,
+      )
+    },
+    [fields, items, groupByFieldId, commitBatch],
+  )
+
+  const handleSaveSelectOption = useCallback(
+    (fieldId: string, option: ListSelectOption) => {
+      const nextFields = fields.map((f) => {
+        if (f.id !== fieldId || f.type !== "select") return f
+        const current = f.options ?? []
+        const idx = current.findIndex((o) => o.id === option.id)
+        const nextOptions = [...current]
+        if (idx >= 0) nextOptions[idx] = option
+        else nextOptions.push(option)
+        return { ...f, options: nextOptions }
+      })
+      commitFields(nextFields)
+    },
+    [fields, commitFields],
+  )
+
+  const handleDeleteSelectOption = useCallback(
+    (fieldId: string, optionId: string) => {
+      const field = fields.find((f) => f.id === fieldId && f.type === "select")
+      if (!field) return
+      const nextFields = fields.map((f) =>
+        f.id === fieldId
+          ? { ...f, options: (f.options ?? []).filter((o) => o.id !== optionId) }
+          : f,
+      )
+      const nextItems = removeSelectOptionFromItems(
+        items,
+        fieldId,
+        optionId,
+        Boolean(field.multiple),
+      )
       commitBatch({ list_fields: nextFields, list_items: nextItems })
     },
     [fields, items, commitBatch],
+  )
+
+  const handleReorderSelectOptions = useCallback(
+    (fieldId: string, nextOptions: ListSelectOption[]) => {
+      commitFields(
+        fields.map((f) =>
+          f.id === fieldId && f.type === "select" ? { ...f, options: nextOptions } : f,
+        ),
+      )
+    },
+    [fields, commitFields],
   )
 
   // Background metadata enrichment for link-type custom fields
@@ -958,31 +1133,48 @@ export function ListEditor({
   )
 
   const groupedItems = useMemo(() => {
-    if (!isGrouped) return null
+    if (!activeGroupByField) return null
+    const options = activeGroupByField.options ?? []
+    const optionIndexMap = new Map<string, number>()
+    const optionDefMap = new Map<string, ListSelectOption>()
+    options.forEach((opt, idx) => {
+      optionIndexMap.set(opt.id, idx)
+      optionDefMap.set(opt.id, opt)
+    })
+
     const groups: Record<string, ListItem[]> = {}
     visibleItems.forEach((t) => {
-      const catDef = getCategoryDef(t)
-      const gid = catDef ? catDef.id : "none"
+      const opt = resolveSelectOptions(
+        activeGroupByField,
+        t.custom_fields?.[activeGroupByField.id],
+      )[0]
+      const gid = opt ? opt.id : "none"
       if (!groups[gid]) groups[gid] = []
       groups[gid].push(t)
     })
+
     return Object.entries(groups)
       .map(([gid, groupItems]) => {
-        const cat = categories.find((c) => c.id === gid)
+        const opt = optionDefMap.get(gid)
         return {
           id: gid,
-          name: cat ? cat.name : "No Category",
+          name: opt ? opt.name : `No ${activeGroupByField.name}`,
+          optDef: opt,
           items: groupItems,
         }
       })
       .sort((a, b) => {
         if (a.id === "none") return 1
         if (b.id === "none") return -1
+        const idxA = optionIndexMap.get(a.id) ?? Number.MAX_SAFE_INTEGER
+        const idxB = optionIndexMap.get(b.id) ?? Number.MAX_SAFE_INTEGER
+        if (idxA !== idxB) return idxA - idxB
         return a.name.localeCompare(b.name)
       })
-  }, [visibleItems, isGrouped, categories, getCategoryDef])
+  }, [visibleItems, activeGroupByField])
 
   const atLimit = items.length >= MAX_ITEMS
+  const canGroup = singleSelectFields.length > 0
 
   const [showGroupInMenu, setShowGroupInMenu] = useState(() => {
     if (typeof window !== "undefined") return window.innerWidth < 480
@@ -1003,8 +1195,7 @@ export function ListEditor({
 
       const filtersWidth = filtersRef.current?.offsetWidth || 0
       const rightWidth = rightControlsRef.current?.offsetWidth || 0
-      const groupWidth = groupMeasureRef.current?.offsetWidth || 155
-      // 12px for spacing between groups + 16px comfortable padding buffer
+      const groupWidth = canGroup ? groupMeasureRef.current?.offsetWidth || 135 : 0
       const totalNeeded = filtersWidth + groupWidth + rightWidth + 28
 
       setShowGroupInMenu(containerWidth < totalNeeded)
@@ -1015,11 +1206,23 @@ export function ListEditor({
     const observer = new ResizeObserver(checkFit)
     observer.observe(container)
     return () => observer.disconnect()
-  }, [items.length, sortedFields.length, effectiveViewMode, atLimit, isMobile])
+  }, [
+    items.length,
+    sortedFields.length,
+    effectiveViewMode,
+    atLimit,
+    isMobile,
+    canGroup,
+    activeGroupByField?.name,
+  ])
+
+  const groupByButtonLabel = activeGroupByField
+    ? `Group: ${activeGroupByField.name}`
+    : "Group by"
 
   return (
     <div className={cn("flex flex-col gap-3 relative", effectiveViewMode === "list" ? "pb-20" : "pb-6")}>
-      {/* Invisible measurement element to calculate natural button width */}
+      {/* Invisible measurement element to calculate natural Group By button width */}
       <button
         ref={groupMeasureRef}
         type="button"
@@ -1028,7 +1231,8 @@ export function ListEditor({
         className="pointer-events-none invisible absolute -left-[9999px] -top-[9999px] flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold"
       >
         <Columns3 className="h-3.5 w-3.5" />
-        <span>Group by category</span>
+        <span>{groupByButtonLabel}</span>
+        <ChevronDown className="h-3 w-3" />
       </button>
 
       {/* Filter & view toolbar */}
@@ -1056,24 +1260,53 @@ export function ListEditor({
             )
           })}
 
-          <div className="w-px h-4 bg-border mx-1 shrink-0" />
+          {canGroup && !showGroupInMenu && (
+            <div className="w-px h-4 bg-border mx-1 shrink-0" />
+          )}
         </div>
 
-        {!showGroupInMenu && (
-          <button
-            type="button"
-            onClick={() => setIsGrouped(!isGrouped)}
-            title="Group by category"
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors",
-              isGrouped
-                ? "bg-primary/15 text-primary"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            <Columns3 className="h-3.5 w-3.5" />
-            <span>Group by category</span>
-          </button>
+        {canGroup && !showGroupInMenu && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title="Group items by a single-select field"
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  activeGroupByField
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                <Columns3 className="h-3.5 w-3.5 shrink-0" />
+                <span className="max-w-[140px] truncate">{groupByButtonLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-52">
+              <DropdownMenuLabel className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
+                Group by
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setGroupByFieldId(null)}>
+                <Circle className="mr-2 h-3.5 w-3.5 opacity-40" />
+                <span className="flex-1">None</span>
+                {!activeGroupByField && <Check className="ml-auto h-4 w-4 text-primary" />}
+              </DropdownMenuItem>
+              {singleSelectFields.map((field) => (
+                <DropdownMenuItem
+                  key={field.id}
+                  onClick={() => setGroupByFieldId(field.id)}
+                >
+                  <Tag className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                  <span className="flex-1 truncate">{field.name}</span>
+                  {activeGroupByField?.id === field.id && (
+                    <Check className="ml-auto h-4 w-4 text-primary" />
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
 
         <div ref={rightControlsRef} className="ml-auto flex items-center gap-2 shrink-0">
@@ -1148,20 +1381,35 @@ export function ListEditor({
                 aria-label="More list options"
                 className={cn(
                   "flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  showGroupInMenu && isGrouped && "text-primary bg-primary/15 hover:bg-primary/25",
+                  showGroupInMenu && activeGroupByField && "text-primary bg-primary/15 hover:bg-primary/25",
                 )}
               >
                 <MoreVertical className="h-3.5 w-3.5" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
-              {showGroupInMenu && (
+              {canGroup && showGroupInMenu && (
                 <>
-                  <DropdownMenuItem onClick={() => setIsGrouped(!isGrouped)}>
-                    <Columns3 className="mr-2 h-4 w-4 text-muted-foreground" />
-                    <span className="flex-1">Group by category</span>
-                    {isGrouped && <Check className="ml-auto h-4 w-4 text-primary" />}
+                  <DropdownMenuLabel className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
+                    Group by
+                  </DropdownMenuLabel>
+                  <DropdownMenuItem onClick={() => setGroupByFieldId(null)}>
+                    <Circle className="mr-2 h-3.5 w-3.5 opacity-40" />
+                    <span className="flex-1">None</span>
+                    {!activeGroupByField && <Check className="ml-auto h-4 w-4 text-primary" />}
                   </DropdownMenuItem>
+                  {singleSelectFields.map((field) => (
+                    <DropdownMenuItem
+                      key={field.id}
+                      onClick={() => setGroupByFieldId(field.id)}
+                    >
+                      <Tag className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="flex-1 truncate">{field.name}</span>
+                      {activeGroupByField?.id === field.id && (
+                        <Check className="ml-auto h-4 w-4 text-primary" />
+                      )}
+                    </DropdownMenuItem>
+                  ))}
                   <DropdownMenuSeparator />
                 </>
               )}
@@ -1174,10 +1422,6 @@ export function ListEditor({
                   </span>
                 )}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setShowCategoriesModal(true)}>
-                <Settings2 className="mr-2 h-4 w-4 text-muted-foreground" />
-                Categories
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -1189,18 +1433,17 @@ export function ListEditor({
           listId={listId}
           items={visibleItems}
           allItemsCount={items.length}
-          categories={categories}
           fields={sortedFields}
           filter={filter}
-          isGrouped={isGrouped}
+          groupByField={activeGroupByField}
           atLimit={atLimit}
           onToggleStatus={handleToggleStatus}
           onDeleteItem={handleDelete}
           onEditItem={(item) => setEditingItem(item)}
-          onAddItem={(catId) => setAddingToCategory(catId)}
+          onAddItem={(initialVals) => setAddingInitialValues(initialVals ?? null)}
           onUpdateItem={handleUpdateItem}
-          onSelectCategory={handleSelectItemCategory}
           onUpdateCustomField={handleUpdateItemCustomField}
+          onCreateAndSelectOption={handleCreateAndSelectOption}
           onReorderItems={handleReorderItems}
           onOpenAddField={() => setShowAddFieldModal(true)}
           onOpenFieldsManager={() => setShowFieldsModal(true)}
@@ -1211,15 +1454,14 @@ export function ListEditor({
           listId={listId}
           items={visibleItems}
           allItemsCount={items.length}
-          categories={categories}
           fields={sortedFields}
           filter={filter}
-          isGrouped={isGrouped}
+          groupByField={activeGroupByField}
           atLimit={atLimit}
           onToggleStatus={handleToggleStatus}
           onDeleteItem={handleDelete}
           onEditItem={(item) => setEditingItem(item)}
-          onAddItem={(catId) => setAddingToCategory(catId)}
+          onAddItem={(initialVals) => setAddingInitialValues(initialVals ?? null)}
           onReorderItems={handleReorderItems}
           onOpenAddField={() => setShowAddFieldModal(true)}
           onOpenFieldsManager={() => setShowFieldsModal(true)}
@@ -1228,21 +1470,30 @@ export function ListEditor({
       ) : (
         <>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-            {groupedItems ? (
+            {groupedItems && activeGroupByField ? (
               <div className="flex flex-col gap-6 p-0 mt-2">
                 {groupedItems.map((group) => (
                   <div key={group.id} className="flex flex-col gap-2">
                     <div className="sticky top-0 z-10 flex items-center justify-between bg-background/95 md:bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-background/75 md:supports-[backdrop-filter]:bg-card/75 py-2 px-1">
                       <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                        {(() => {
-                          const catDef = categories.find((c) => c.id === group.id)
-                          const CatIcon = catDef?.icon ? ICON_OPTIONS.find((o) => o.name === catDef.icon)?.icon : undefined
-                          return (
-                            <span className="flex items-center justify-center shrink-0 h-5 w-5 md:h-6 md:w-6 rounded-sm" style={{ color: catDef?.color || "var(--primary)", backgroundColor: catDef?.color ? `color-mix(in oklch, ${catDef.color} 15%, transparent)` : undefined }}>
-                              {CatIcon ? <CatIcon className="h-3 w-3 md:h-4 md:w-4" /> : <span className="h-1.5 w-1.5 rounded-full bg-current" />}
-                            </span>
-                          )
-                        })()}
+                        <span
+                          className="flex items-center justify-center shrink-0 h-5 w-5 md:h-6 md:w-6 rounded-sm"
+                          style={{
+                            color: group.optDef?.color || "var(--primary)",
+                            backgroundColor: group.optDef?.color
+                              ? `color-mix(in oklch, ${group.optDef.color} 15%, transparent)`
+                              : undefined,
+                          }}
+                        >
+                          {group.optDef ? (
+                            <SelectOptionIcon
+                              name={group.optDef.icon}
+                              className="h-3 w-3 md:h-4 md:w-4"
+                            />
+                          ) : (
+                            <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                          )}
+                        </span>
                         {group.name}
                         <span className="ml-2 font-mono text-xs uppercase tracking-wider text-muted-foreground font-normal">
                           {group.items.length}
@@ -1251,7 +1502,13 @@ export function ListEditor({
                       {filter !== "done" && !atLimit && (
                         <button
                           type="button"
-                          onClick={() => setAddingToCategory(group.id === "none" ? null : group.id)}
+                          onClick={() =>
+                            setAddingInitialValues(
+                              group.id === "none"
+                                ? null
+                                : { [activeGroupByField.id]: group.id },
+                            )
+                          }
                           className="inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/20 shrink-0"
                         >
                           <Plus className="h-3 w-3" />
@@ -1265,9 +1522,8 @@ export function ListEditor({
                           <SortableListRow
                             key={item.id}
                             item={item}
-                            categoryDef={getCategoryDef(item)}
-                            showCategoryIcon={false}
                             fields={sortedFields}
+                            hiddenFieldId={activeGroupByField.id}
                             onToggleStatus={handleToggleStatus}
                             onDelete={handleDelete}
                             onEdit={() => setEditingItem(item)}
@@ -1298,8 +1554,6 @@ export function ListEditor({
                       <SortableListRow
                         key={item.id}
                         item={item}
-                        categoryDef={getCategoryDef(item)}
-                        showCategoryIcon={true}
                         fields={sortedFields}
                         onToggleStatus={handleToggleStatus}
                         onDelete={handleDelete}
@@ -1314,10 +1568,10 @@ export function ListEditor({
           </DndContext>
 
           {/* Add item at bottom (only when not filtered and not grouped) */}
-          {!isGrouped && filter !== "done" && !atLimit && (
+          {!activeGroupByField && filter !== "done" && !atLimit && (
             <button
               type="button"
-              onClick={() => setAddingToCategory(null)}
+              onClick={() => setAddingInitialValues(null)}
               className="mt-2 flex w-full items-center gap-2 rounded-lg border border-dashed border-border p-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <Plus className="h-4 w-4" />
@@ -1330,7 +1584,7 @@ export function ListEditor({
             <div className="sticky bottom-4 mt-8 flex justify-end right-4 z-50 pointer-events-none">
               <button
                 type="button"
-                onClick={() => setAddingToCategory(null)}
+                onClick={() => setAddingInitialValues(null)}
                 className="pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg hover:scale-105 active:scale-95 transition-transform"
                 aria-label="Add item"
               >
@@ -1341,141 +1595,6 @@ export function ListEditor({
         </>
       )}
 
-      {/* Categories Modal */}
-      <Dialog open={showCategoriesModal} onOpenChange={setShowCategoriesModal}>
-        <DialogContent className="max-w-md max-h-[85vh] overflow-hidden flex flex-col p-0">
-          <DialogHeader className="p-4 md:p-5 border-b pb-4">
-            <DialogTitle>Categories</DialogTitle>
-          </DialogHeader>
-          <div className="flex-1 overflow-y-auto p-4 md:p-5 flex flex-col gap-3">
-            {categories.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-4">No categories configured yet.</p>
-            ) : (
-              categories.map(cat => {
-                const CatIcon = cat.icon ? ICON_OPTIONS.find(o => o.name === cat.icon)?.icon : undefined
-                return (
-                  <div key={cat.id} onClick={() => setEditingCategory(cat)} className="flex items-center justify-between p-3 rounded-lg border bg-card hover:border-primary/50 cursor-pointer transition-colors">
-                    <div className="flex items-center gap-3">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-md border border-border" style={{ color: cat.color || "var(--foreground)", backgroundColor: cat.color ? `color-mix(in oklch, ${cat.color} 15%, transparent)` : "var(--muted)" }}>
-                        {CatIcon ? <CatIcon className="h-4 w-4" /> : <Circle className="h-4 w-4 opacity-50" />}
-                      </div>
-                      <span className="text-sm font-medium">{cat.name}</span>
-                    </div>
-                    <Settings2 className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                )
-              })
-            )}
-            <button
-              type="button"
-              onClick={() => setEditingCategory({ id: nanoid(), name: "New Category", color: COLOR_PALETTE[0], icon: "FolderKanban" })}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-dashed p-3 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-            >
-              <Plus className="h-4 w-4" />
-              Add Category
-            </button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit Category Modal */}
-      <Dialog open={!!editingCategory} onOpenChange={(open) => { if (!open) setEditingCategory(null) }}>
-        <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{categories.find(c => c.id === editingCategory?.id) ? "Edit Category" : "New Category"}</DialogTitle>
-          </DialogHeader>
-          {editingCategory && (
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <label className="text-sm font-medium">Name</label>
-                <input
-                  type="text"
-                  value={editingCategory.name}
-                  onChange={(e) => setEditingCategory({...editingCategory, name: e.target.value})}
-                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                />
-              </div>
-              <div className="grid gap-2">
-                <label className="text-sm font-medium">Icon</label>
-                <IconPicker 
-                  value={editingCategory.icon || "Tag"} 
-                  onChange={(val) => setEditingCategory({...editingCategory, icon: val})} 
-                />
-              </div>
-              <div className="grid gap-2">
-                <label className="text-sm font-medium">Color</label>
-                <div className="flex flex-wrap gap-2">
-                  {COLOR_PALETTE.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setEditingCategory({...editingCategory, color: c})}
-                      className="flex h-8 w-8 items-center justify-center rounded-full border-2 transition-all hover:scale-110"
-                      style={{
-                        backgroundColor: c,
-                        borderColor: editingCategory.color === c ? "var(--foreground)" : "transparent",
-                      }}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="flex items-center justify-between mt-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const deletedId = editingCategory.id
-                    const oldCat = categories.find((c) => c.id === deletedId)
-                    const targetName = oldCat?.name || editingCategory.name
-                    const newCats = categories.filter((c) => c.id !== deletedId)
-
-                    // Clear category_id and category on all items that had this category
-                    const updatedItems = items.map((item) =>
-                      item.category_id === deletedId || item.category === targetName
-                        ? { ...item, category_id: null, category: null }
-                        : item,
-                    )
-                    commitBatch({ list_categories: newCats, list_items: updatedItems })
-                    setEditingCategory(null)
-                  }}
-                  className="text-sm text-destructive hover:underline"
-                >
-                  Delete
-                </button>
-                <div className="flex items-center gap-2">
-                  <button type="button" onClick={() => setEditingCategory(null)} className="rounded-md border px-4 py-2 text-sm font-medium transition-colors hover:bg-muted">Cancel</button>
-                  <button 
-                    type="button" 
-                    onClick={() => {
-                      const oldCat = categories.find((c) => c.id === editingCategory.id)
-                      const idx = categories.findIndex((c) => c.id === editingCategory.id)
-                      const newCats = [...categories]
-                      if (idx >= 0) newCats[idx] = editingCategory
-                      else newCats.push(editingCategory)
-
-                      // Also sync category name string on items for backwards compatibility
-                      if (oldCat && oldCat.name !== editingCategory.name) {
-                        const updatedItems = items.map((item) =>
-                          item.category_id === editingCategory.id || item.category === oldCat.name
-                            ? { ...item, category_id: editingCategory.id, category: editingCategory.name }
-                            : item,
-                        )
-                        commitBatch({ list_categories: newCats, list_items: updatedItems })
-                      } else {
-                        onCategoriesChange(newCats)
-                      }
-                      setEditingCategory(null)
-                    }} 
-                    className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow transition-colors hover:bg-primary/90"
-                  >
-                    Save
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
-
       <FieldsManagerModal
         open={showFieldsModal}
         onOpenChange={setShowFieldsModal}
@@ -1485,6 +1604,10 @@ export function ListEditor({
         onRenameField={handleRenameField}
         onReorderFields={handleReorderFields}
         onDeleteField={handleDeleteField}
+        onToggleSelectMultiple={handleToggleSelectMultiple}
+        onSaveSelectOption={handleSaveSelectOption}
+        onDeleteSelectOption={handleDeleteSelectOption}
+        onReorderSelectOptions={handleReorderSelectOptions}
       />
 
       <AddFieldDialog
@@ -1504,12 +1627,11 @@ export function ListEditor({
       />
 
       <ListItemDetailDialog
-        open={addingToCategory !== undefined}
+        open={addingInitialValues !== undefined}
         onOpenChange={(open) => {
-          if (!open) setAddingToCategory(undefined)
+          if (!open) setAddingInitialValues(undefined)
         }}
-        initialCategory={addingToCategory || null}
-        categories={categories}
+        initialFieldValues={addingInitialValues || null}
         fields={sortedFields}
         items={items}
         onPreviewImage={(url, title) => setLightboxImage({ url, title })}
@@ -1525,7 +1647,6 @@ export function ListEditor({
             ? items.find((i) => i.id === editingItem.id) ?? editingItem
             : null
         }
-        categories={categories}
         fields={sortedFields}
         items={items}
         isEdit

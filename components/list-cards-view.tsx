@@ -30,7 +30,6 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
-  Tag,
   Trash2,
 } from "lucide-react"
 import {
@@ -44,7 +43,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { MediaCard } from "@/components/ui/media-card"
 import { useDynamicTableColumns, type DynamicColumnSpec } from "@/hooks/use-table-columns"
-import { ICON_OPTIONS } from "@/lib/constants"
 import { preloadImage } from "@/lib/image-cache"
 import { cn } from "@/lib/utils"
 import {
@@ -56,12 +54,22 @@ import {
   getSafeHref,
   isCustomColumnKey,
   makeCustomColumnKey,
+  resolveSelectOptions,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils"
-import { FieldTypeIcon } from "@/components/list-field-inputs"
-import type { ListCategory, ListField, ListItem } from "@/lib/types"
+import {
+  FieldTypeIcon,
+  SelectOptionBadge,
+  SelectOptionIcon,
+} from "@/components/list-field-inputs"
+import type {
+  ListField,
+  ListFieldValue,
+  ListItem,
+  ListSelectOption,
+} from "@/lib/types"
 
-type BuiltInCardFieldKey = "status" | "category" | "details" | "date_created"
+type BuiltInCardFieldKey = "status" | "details" | "date_created"
 
 const BUILTIN_CARD_FIELDS: {
   key: BuiltInCardFieldKey
@@ -69,14 +77,12 @@ const BUILTIN_CARD_FIELDS: {
   defaultVisible: boolean
 }[] = [
   { key: "status", label: "Status checkbox", defaultVisible: true },
-  { key: "category", label: "Category", defaultVisible: true },
   { key: "details", label: "Description", defaultVisible: true },
   { key: "date_created", label: "Created", defaultVisible: false },
 ]
 
 const BUILTIN_CARD_LABEL_MAP: Record<BuiltInCardFieldKey, string> = {
   status: "Status checkbox",
-  category: "Category",
   details: "Description",
   date_created: "Created",
 }
@@ -110,10 +116,9 @@ export function ListCardsView({
   listId,
   items,
   allItemsCount,
-  categories,
   fields,
   filter,
-  isGrouped,
+  groupByField,
   atLimit,
   onToggleStatus,
   onDeleteItem,
@@ -127,16 +132,19 @@ export function ListCardsView({
   listId?: string
   items: ListItem[]
   allItemsCount: number
-  categories: ListCategory[]
   fields: ListField[]
   filter: "all" | "open" | "done"
-  isGrouped: boolean
+  groupByField: ListField | null
   atLimit: boolean
   onToggleStatus: (id: string) => void
   onDeleteItem: (id: string) => void
   onEditItem: (item: ListItem) => void
-  onAddItem: (categoryId: string | null) => void
-  onReorderItems: (activeId: string, overId: string, targetCategoryId?: string | null) => void
+  onAddItem: (initialFieldValues?: Record<string, ListFieldValue>) => void
+  onReorderItems: (
+    activeId: string,
+    overId: string,
+    targetGroupOptionId?: string | null,
+  ) => void
   onOpenAddField: () => void
   onOpenFieldsManager: () => void
   onPreviewImage: (url: string, title?: string) => void
@@ -207,20 +215,6 @@ export function ListCardsView({
     [fieldMap],
   )
 
-  const getCategoryDef = useCallback(
-    (item: ListItem): ListCategory | undefined => {
-      if (item.category_id) {
-        const found = categories.find((c) => c.id === item.category_id)
-        if (found) return found
-      }
-      if (item.category) {
-        return categories.find((c) => c.name === item.category || c.id === item.category)
-      }
-      return undefined
-    },
-    [categories],
-  )
-
   const visibleImageFields = useMemo(
     () =>
       sortedFields.filter(
@@ -272,30 +266,45 @@ export function ListCardsView({
   }, [items, visibleImageFields, visibleLinkFields])
 
   const groupedItems = useMemo(() => {
-    if (!isGrouped) return null
+    if (!groupByField) return null
+    const options = groupByField.options ?? []
+    const optionIndexMap = new Map<string, number>()
+    const optionDefMap = new Map<string, ListSelectOption>()
+    options.forEach((opt, idx) => {
+      optionIndexMap.set(opt.id, idx)
+      optionDefMap.set(opt.id, opt)
+    })
+
     const groups: Record<string, ListItem[]> = {}
     for (const item of items) {
-      const catDef = getCategoryDef(item)
-      const gid = catDef ? catDef.id : "none"
+      const opt = resolveSelectOptions(
+        groupByField,
+        item.custom_fields?.[groupByField.id],
+      )[0]
+      const gid = opt ? opt.id : "none"
       if (!groups[gid]) groups[gid] = []
       groups[gid].push(item)
     }
+
     return Object.entries(groups)
       .map(([gid, groupItems]) => {
-        const cat = categories.find((c) => c.id === gid)
+        const opt = optionDefMap.get(gid)
         return {
           id: gid,
-          name: cat ? cat.name : "No Category",
-          catDef: cat,
+          name: opt ? opt.name : `No ${groupByField.name}`,
+          optDef: opt,
           items: groupItems,
         }
       })
       .sort((a, b) => {
         if (a.id === "none") return 1
         if (b.id === "none") return -1
+        const idxA = optionIndexMap.get(a.id) ?? Number.MAX_SAFE_INTEGER
+        const idxB = optionIndexMap.get(b.id) ?? Number.MAX_SAFE_INTEGER
+        if (idxA !== idxB) return idxA - idxB
         return a.name.localeCompare(b.name)
       })
-  }, [isGrouped, items, categories, getCategoryDef])
+  }, [groupByField, items])
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -308,24 +317,22 @@ export function ListCardsView({
     if (!over || active.id === over.id) return
     const activeId = String(active.id)
     const overId = String(over.id)
-    let targetCategoryId: string | null | undefined = undefined
-    if (isGrouped) {
+    let targetGroupOptionId: string | null | undefined = undefined
+    if (groupByField) {
       const overItem = items.find((i) => i.id === overId)
       if (overItem) {
-        const catDef = getCategoryDef(overItem)
-        targetCategoryId = catDef ? catDef.id : null
+        const opt = resolveSelectOptions(
+          groupByField,
+          overItem.custom_fields?.[groupByField.id],
+        )[0]
+        targetGroupOptionId = opt ? opt.id : null
       }
     }
-    onReorderItems(activeId, overId, targetCategoryId)
+    onReorderItems(activeId, overId, targetGroupOptionId)
   }
 
   const renderCard = (item: ListItem) => {
     const isDone = item.status === "Done"
-    const catDef = getCategoryDef(item)
-    const catName = catDef?.name || item.category || null
-    const CatIcon = catDef?.icon
-      ? ICON_OPTIONS.find((o) => o.name === catDef.icon)?.icon || Tag
-      : Tag
 
     // Priority 1: top-most populated explicit image field
     let coverImage: { url: string; title: string } | null = null
@@ -357,10 +364,19 @@ export function ListCardsView({
     const showCoverWhenEmpty = visibleImageFields.length > 0 || anyItemHasLinkCover
     const hasCover = !!coverImage || showCoverWhenEmpty
 
+    const populatedSelectFields: { field: ListField; options: ListSelectOption[] }[] = []
     const populatedMetaValues: { field: ListField; value: string | number }[] = []
+
     for (const metaField of visibleMetaFields) {
-      const val = sanitizeCustomFieldValue(metaField.type, item.custom_fields?.[metaField.id])
-      if (val !== null) {
+      if (metaField.type === "select") {
+        const opts = resolveSelectOptions(metaField, item.custom_fields?.[metaField.id])
+        if (opts.length > 0) {
+          populatedSelectFields.push({ field: metaField, options: opts })
+        }
+        continue
+      }
+      const val = sanitizeCustomFieldValue(metaField, item.custom_fields?.[metaField.id])
+      if (val !== null && !Array.isArray(val)) {
         populatedMetaValues.push({ field: metaField, value: val })
       }
     }
@@ -373,7 +389,6 @@ export function ListCardsView({
     )
 
     const showStatus = !!visibility["status"]
-    const showCategory = !!visibility["category"] && !!catName
     const showDetails = !!visibility["details"] && !!item.details
     const showCreated = !!visibility["date_created"]
 
@@ -396,8 +411,7 @@ export function ListCardsView({
               : undefined
           }
           showCoverWhenEmpty={showCoverWhenEmpty}
-          accentColor={catDef?.color}
-          fallbackIcon={catDef ? CatIcon : ImageIcon}
+          fallbackIcon={ImageIcon}
           dimmed={isDone}
           onClick={() => onEditItem(item)}
           className="h-full"
@@ -491,26 +505,6 @@ export function ListCardsView({
             ) : undefined
           }
         >
-          {showCategory && catName && (
-            <div className="flex items-center">
-              <span
-                className="inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium"
-                style={{
-                  color: catDef?.color || "var(--foreground)",
-                  borderColor: catDef?.color
-                    ? `color-mix(in oklch, ${catDef.color} 35%, transparent)`
-                    : "var(--border)",
-                  backgroundColor: catDef?.color
-                    ? `color-mix(in oklch, ${catDef.color} 12%, transparent)`
-                    : "var(--muted)",
-                }}
-              >
-                <CatIcon className="h-3 w-3 shrink-0" />
-                <span className="truncate">{catName}</span>
-              </span>
-            </div>
-          )}
-
           {showDetails && item.details && (
             <p
               className={cn(
@@ -520,6 +514,21 @@ export function ListCardsView({
             >
               {item.details}
             </p>
+          )}
+
+          {populatedSelectFields.length > 0 && (
+            <div className="flex flex-col gap-1.5 pt-0.5">
+              {populatedSelectFields.map(({ field, options }) => (
+                <div key={field.id} className="flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    {field.name}:
+                  </span>
+                  {options.map((opt) => (
+                    <SelectOptionBadge key={opt.id} option={opt} size="xs" />
+                  ))}
+                </div>
+              ))}
+            </div>
           )}
 
           {badgeValues.length > 0 && (
@@ -660,6 +669,7 @@ export function ListCardsView({
                       {field && (
                         <FieldTypeIcon
                           type={field.type}
+                          multiple={field.multiple}
                           className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
                         />
                       )}
@@ -686,7 +696,7 @@ export function ListCardsView({
           {filter !== "done" && !atLimit && (
             <button
               type="button"
-              onClick={() => onAddItem(null)}
+              onClick={() => onAddItem()}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -709,7 +719,7 @@ export function ListCardsView({
           {filter !== "done" && !atLimit && (
             <button
               type="button"
-              onClick={() => onAddItem(null)}
+              onClick={() => onAddItem()}
               className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -719,58 +729,62 @@ export function ListCardsView({
         </div>
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-          {groupedItems ? (
+          {groupedItems && groupByField ? (
             <div className="flex flex-col gap-6">
-              {groupedItems.map((group) => {
-                const CatIcon = group.catDef?.icon
-                  ? ICON_OPTIONS.find((o) => o.name === group.catDef?.icon)?.icon
-                  : undefined
-                return (
-                  <div key={group.id} className="flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between px-1 py-1">
-                      <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                        <span
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm"
-                          style={{
-                            color: group.catDef?.color || "var(--primary)",
-                            backgroundColor: group.catDef?.color
-                              ? `color-mix(in oklch, ${group.catDef.color} 15%, transparent)`
-                              : undefined,
-                          }}
-                        >
-                          {CatIcon ? (
-                            <CatIcon className="h-3.5 w-3.5" />
-                          ) : (
-                            <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          )}
-                        </span>
-                        <span>{group.name}</span>
-                        <span className="font-mono text-xs font-normal text-muted-foreground">
-                          {group.items.length}
-                        </span>
-                      </h3>
-                      {filter !== "done" && !atLimit && (
-                        <button
-                          type="button"
-                          onClick={() => onAddItem(group.id === "none" ? null : group.id)}
-                          className="inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
-                        >
-                          <Plus className="h-3 w-3" />
-                          Add item
-                        </button>
-                      )}
-                    </div>
-                    <SortableContext
-                      items={group.items.map((i) => i.id)}
-                      strategy={rectSortingStrategy}
-                    >
-                      <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))]">
-                        {group.items.map(renderCard)}
-                      </div>
-                    </SortableContext>
+              {groupedItems.map((group) => (
+                <div key={group.id} className="flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between px-1 py-1">
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                      <span
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm"
+                        style={{
+                          color: group.optDef?.color || "var(--primary)",
+                          backgroundColor: group.optDef?.color
+                            ? `color-mix(in oklch, ${group.optDef.color} 15%, transparent)`
+                            : undefined,
+                        }}
+                      >
+                        {group.optDef ? (
+                          <SelectOptionIcon
+                            name={group.optDef.icon}
+                            className="h-3.5 w-3.5"
+                          />
+                        ) : (
+                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                        )}
+                      </span>
+                      <span>{group.name}</span>
+                      <span className="font-mono text-xs font-normal text-muted-foreground">
+                        {group.items.length}
+                      </span>
+                    </h3>
+                    {filter !== "done" && !atLimit && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddItem(
+                            group.id === "none"
+                              ? undefined
+                              : { [groupByField.id]: group.id },
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded bg-primary/10 px-2 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Add item
+                      </button>
+                    )}
                   </div>
-                )
-              })}
+                  <SortableContext
+                    items={group.items.map((i) => i.id)}
+                    strategy={rectSortingStrategy}
+                  >
+                    <div className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(min(230px,100%),1fr))]">
+                      {group.items.map(renderCard)}
+                    </div>
+                  </SortableContext>
+                </div>
+              ))}
             </div>
           ) : (
             <SortableContext
@@ -786,10 +800,10 @@ export function ListCardsView({
       )}
 
       {/* Bottom Add Item */}
-      {!isGrouped && filter !== "done" && !atLimit && items.length > 0 && (
+      {!groupByField && filter !== "done" && !atLimit && items.length > 0 && (
         <button
           type="button"
-          onClick={() => onAddItem(null)}
+          onClick={() => onAddItem()}
           className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border p-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <Plus className="h-4 w-4" />

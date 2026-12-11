@@ -3,6 +3,7 @@
 import { createRxDatabase, addRxPlugin, type RxDatabase } from 'rxdb';
 import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
 import { DatabaseCollections } from './schema';
+import { migrateLegacyListData } from '../list-field-utils';
 import { RxDBQueryBuilderPlugin } from 'rxdb/plugins/query-builder';
 import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
 import { RxDBMigrationSchemaPlugin } from 'rxdb/plugins/migration-schema';
@@ -177,6 +178,20 @@ export const getDatabase = async (userUid: string) => {
           19: (oldDoc: any) => {
             oldDoc.is_public = oldDoc.is_public ?? false;
             oldDoc.public_id = oldDoc.public_id ?? null;
+            return oldDoc;
+          },
+          // 20: Migrate from version 19 to 20 (select/multi-select list fields & migrate existing list_categories)
+          20: (oldDoc: any) => {
+            const migrated = migrateLegacyListData({
+              list_fields: oldDoc.list_fields,
+              list_items: oldDoc.list_items,
+              list_categories: oldDoc.list_categories,
+            });
+            if (migrated.changed) {
+              oldDoc.list_fields = migrated.list_fields;
+              oldDoc.list_items = migrated.list_items;
+              oldDoc.list_categories = null;
+            }
             return oldDoc;
           }
         }

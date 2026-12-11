@@ -69,9 +69,9 @@ export function createTaskerMcpServer(uid: string): McpServer {
         "Dates use YYYY-MM-DD format (e.g. 2026-12-10). " +
         "Tasks with processed=false appear in the Inbox for triage; set processed=true when filing directly into a project/context. " +
         "Notes always have type='note' and processed=true. " +
-        "Lists are structured table/database notes or tasks with is_list=true, custom columns (list_fields of type text, number, link, image, or date), categories (list_categories), and rows (list_items). " +
-        "When importing tabular or structured data (such as medical history, reading lists, or expenses), use create_note (or create_task) with list_fields, optional list_categories, and list_items where each row's custom_fields is keyed by column name (e.g. { 'Date': '2025-04-12', 'Doctor': 'Dr. Lee' }). " +
-        "Use add_list_fields / update_list_field / remove_list_field to manage columns, and add_list_items / update_list_item / remove_list_item to manage rows on an existing list.",
+        "Lists are structured table/database notes or tasks with is_list=true, custom columns (list_fields of type text, number, link, image, date, or select with single/multiple mode and options), and rows (list_items). " +
+        "When importing tabular or structured data (such as medical history, reading lists, places, or expenses), use create_note (or create_task) with list_fields and list_items where each row's custom_fields is keyed by column name (e.g. { 'Date': '2025-04-12', 'Place': 'Tokyo', 'Tags': ['Food', 'Must-see'] }). Select column values can be option names or IDs (new options are created automatically). " +
+        "Use add_list_fields / update_list_field / remove_list_field to manage columns (including select options & single/multiple mode), and add_list_items / update_list_item / remove_list_item to manage rows on an existing list.",
     }
   );
 
@@ -223,31 +223,53 @@ export function createTaskerMcpServer(uid: string): McpServer {
 
   // ── Tasks & Notes: Write ──────────────────────────────────────────────
 
-  const listFieldTypeEnum = z.enum(["text", "number", "link", "image", "date"]);
+  const listFieldTypeEnum = z.enum(["text", "number", "link", "image", "date", "select"]);
+
+  const selectOptionInputSchema = z.object({
+    id: z.string().optional().describe("Optional existing option ID (when updating options)."),
+    name: z.string().min(1).describe("Option display name (e.g. 'Home', 'High', 'Tokyo')."),
+    color: z.string().nullable().optional().describe("Optional hex color (e.g. '#3b82f6')."),
+    icon: z.string().nullable().optional().describe("Optional Lucide icon name (e.g. 'MapPin', 'Tag')."),
+  });
 
   const listFieldInputSchema = z.object({
-    name: z.string().min(1).describe("Column display name (e.g. 'Date', 'Doctor', 'Dosage', 'Cost')."),
+    name: z.string().min(1).describe("Column display name (e.g. 'Date', 'Place name', 'Status', 'Cost')."),
     type: listFieldTypeEnum.describe(
-      "Column data type: 'text', 'number', 'link', 'image', or 'date' (YYYY-MM-DD)."
+      "Column data type: 'text', 'number', 'link', 'image', 'date' (YYYY-MM-DD), or 'select'."
     ),
+    multiple: z
+      .boolean()
+      .optional()
+      .describe("For type='select': false/omitted = single select, true = multi-select."),
+    options: z
+      .array(selectOptionInputSchema)
+      .optional()
+      .describe("For type='select': optional initial list of selectable options with icons/colors."),
   });
 
   const listCategoryInputSchema = z.object({
-    name: z.string().min(1).describe("Category name (e.g. 'Visits', 'Labs', 'Prescriptions')."),
+    name: z.string().min(1).describe("Deprecated: use a 'select' field in list_fields instead. If provided, creates/populates a 'Category' select field."),
     color: z.string().nullable().optional().describe("Optional hex color (e.g. '#3b82f6')."),
     icon: z.string().nullable().optional().describe("Optional Lucide icon name (e.g. 'HeartPulse')."),
   });
 
+  const customFieldValueSchema = z.union([
+    z.string(),
+    z.number(),
+    z.array(z.string()),
+    z.null(),
+  ]);
+
   const listItemInputSchema = z.object({
     description: z.string().min(1).describe("The list item title / primary cell text."),
     details: z.string().nullable().optional().describe("Optional extra notes/details for the list item."),
-    category: z.string().nullable().optional().describe("Optional category name (created automatically if new)."),
+    category: z.string().nullable().optional().describe("Deprecated shorthand for a 'Category' select column (use custom_fields instead)."),
     status: z.enum(["Open", "Done"]).optional().default("Open"),
     custom_fields: z
-      .record(z.union([z.string(), z.number(), z.null()]))
+      .record(customFieldValueSchema)
       .optional()
       .describe(
-        "Optional map of custom column values keyed by column name (case-insensitive) or column ID. Dates should use YYYY-MM-DD."
+        "Optional map of custom column values keyed by column name (case-insensitive) or column ID. Dates use YYYY-MM-DD. Single-select accepts an option name or ID; multi-select accepts an array of option names or IDs (auto-created if new)."
       ),
   });
 
@@ -314,7 +336,7 @@ export function createTaskerMcpServer(uid: string): McpServer {
     {
       title: "Create Note or Structured List",
       description:
-        "Create a new note or structured list database in Tasker AGF (type='note', processed=true). To import structured records (e.g. medical history, expenses, inventory), pass list_fields to define typed custom columns (text, number, link, image, date), optional list_categories, and list_items with custom_fields keyed by column name.",
+        "Create a new note or structured list database in Tasker AGF (type='note', processed=true). To import structured records (e.g. medical history, places, expenses, inventory), pass list_fields to define typed custom columns (text, number, link, image, date, select with single/multiple mode and options), and list_items with custom_fields keyed by column name.",
       inputSchema: {
         description: z.string().min(1).describe("Note title."),
         details: z.string().nullable().optional().describe("Markdown body of the note."),
@@ -438,7 +460,7 @@ export function createTaskerMcpServer(uid: string): McpServer {
     {
       title: "Add Custom Columns to a List",
       description:
-        "Add one or more typed custom columns (list_fields) to an existing list note/task (automatically enables is_list=true). Supported types: text, number, link, image, date.",
+        "Add one or more typed custom columns (list_fields) to an existing list note/task (automatically enables is_list=true). Supported types: text, number, link, image, date, select (single or multiple).",
       inputSchema: {
         list_id: z.string().min(1).describe("The parent task/note ID of the list."),
         fields: z.array(listFieldInputSchema).min(1).describe("Custom columns to add."),
@@ -465,13 +487,21 @@ export function createTaskerMcpServer(uid: string): McpServer {
     {
       title: "Update Custom Column on a List",
       description:
-        "Rename, change type, or reorder an existing custom column on a list (matches column by ID or name).",
+        "Rename, change type, toggle single/multiple mode, update select options, or reorder an existing custom column on a list (matches column by ID or name).",
       inputSchema: {
         list_id: z.string().min(1).describe("The parent list task/note ID."),
         field: z.string().min(1).describe("Existing column ID or name."),
         name: z.string().min(1).optional().describe("New column name."),
         type: listFieldTypeEnum.optional().describe("New column type."),
         order: z.number().int().min(0).optional().describe("New display order index."),
+        multiple: z
+          .boolean()
+          .optional()
+          .describe("For type='select': switch between single (false) and multi-select (true)."),
+        options: z
+          .array(selectOptionInputSchema)
+          .optional()
+          .describe("For type='select': full replacement list of options (matched by ID or name to preserve existing selections)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -533,9 +563,9 @@ export function createTaskerMcpServer(uid: string): McpServer {
               category: z.string().nullable().optional().describe("Category name or ID (auto-created if new)."),
               status: z.enum(["Open", "Done"]).optional().default("Open"),
               custom_fields: z
-                .record(z.union([z.string(), z.number(), z.null()]))
+                .record(customFieldValueSchema)
                 .optional()
-                .describe("Custom column values keyed by column name (case-insensitive) or column ID."),
+                .describe("Custom column values keyed by column name (case-insensitive) or column ID. Select accepts option name/ID (or string[] for multi-select)."),
             })
           )
           .min(1),
@@ -572,10 +602,10 @@ export function createTaskerMcpServer(uid: string): McpServer {
         details: z.string().nullable().optional(),
         category: z.string().nullable().optional(),
         custom_fields: z
-          .record(z.union([z.string(), z.number(), z.null()]))
+          .record(customFieldValueSchema)
           .nullable()
           .optional()
-          .describe("Partial custom column updates keyed by column name or ID (merged with existing values)."),
+          .describe("Partial custom column updates keyed by column name or ID (merged with existing values). Select accepts option name/ID (or string[] for multi-select)."),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },

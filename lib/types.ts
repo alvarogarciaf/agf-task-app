@@ -7,13 +7,26 @@ export interface UrgencyLevel {
 
 export type ProjectStatus = "Ongoing" | "Closed"
 
-export type ListFieldType = "text" | "number" | "link" | "image" | "date"
+export type ListFieldType = "text" | "number" | "link" | "image" | "date" | "select"
+
+export interface ListSelectOption {
+  id: string
+  name: string
+  color?: string | null
+  icon?: string | null
+}
+
+export type ListFieldValue = string | number | string[] | null
 
 export interface ListField {
   id: string
   name: string
   type: ListFieldType
   order: number
+  /** Only meaningful when type = "select". false/null = single select, true = multi-select */
+  multiple?: boolean | null
+  /** Selectable options for type = "select" */
+  options?: ListSelectOption[] | null
 }
 
 export interface LinkFieldPreview {
@@ -31,10 +44,12 @@ export interface ListItem {
   status: "Open" | "Done"
   order: number
   date_created: string
+  /** @deprecated Migrated into a removable "Category" select field in list_fields */
   category_id?: string | null
+  /** @deprecated Migrated into a removable "Category" select field in list_fields */
   category?: string | null
   details?: string | null
-  custom_fields?: Record<string, string | number | null> | null
+  custom_fields?: Record<string, ListFieldValue> | null
   /** Cached link preview metadata keyed by ListField.id (for link-type fields) */
   link_previews?: Record<string, LinkFieldPreview | null> | null
 }
@@ -43,12 +58,8 @@ export interface ListItem {
 // context_ids and tag_ids so conversion between them stays lossless.
 export type ObjectType = "task" | "note"
 
-export interface ListCategory {
-  id: string
-  name: string
-  color?: string
-  icon?: string
-}
+/** @deprecated Alias kept for backward compatibility; use ListSelectOption */
+export type ListCategory = ListSelectOption
 
 export interface AppObject {
   id: string

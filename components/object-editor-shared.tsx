@@ -1171,7 +1171,7 @@ export function ObjectDetailsEditor({
   onListFieldsChange?: (fields: ListField[]) => void
   onListBatchChange?: (patch: {
     list_items?: ListItem[]
-    list_categories?: ListCategory[]
+    list_categories?: ListCategory[] | null
     list_fields?: ListField[]
   }) => void
   onListItemsBackgroundUpdate?: (updater: (prevItems: ListItem[]) => ListItem[]) => void
@@ -1220,7 +1220,6 @@ export function ObjectDetailsEditor({
           items={listItems ?? []}
           onChange={onListItemsChange ?? (() => {})}
           categories={listCategories ?? []}
-          onCategoriesChange={onListCategoriesChange ?? (() => {})}
           fields={listFields ?? []}
           onFieldsChange={onListFieldsChange ?? (() => {})}
           onBatchChange={onListBatchChange}
