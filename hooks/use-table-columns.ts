@@ -264,11 +264,26 @@ export function useDynamicTableColumns(
     })
   }, [])
 
+  const setAllVisible = useCallback(
+    (visible: boolean) => {
+      const currentCols = columnsRef.current
+      const next: Record<string, boolean> = {}
+      for (const col of currentCols) {
+        next[col.key] = visible
+      }
+      if (!visible && !allowNoneVisible && currentCols.length > 0) {
+        next[currentCols[0].key] = true
+      }
+      setVisibility(next)
+    },
+    [allowNoneVisible],
+  )
+
   const reset = useCallback(() => {
     const currentCols = columnsRef.current
     setOrder(currentCols.map((c) => c.key))
     setVisibility(buildDefaultVisibility(currentCols, allowNoneVisible))
   }, [allowNoneVisible])
 
-  return { order, visibility, toggle, reorder, reset, hydrated }
+  return { order, visibility, toggle, setAllVisible, reorder, reset, hydrated }
 }

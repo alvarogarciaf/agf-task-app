@@ -51,22 +51,30 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useDatabase } from "@/components/db-provider"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { useDynamicTableColumns, type DynamicColumnSpec } from "@/hooks/use-table-columns"
 import { cn } from "@/lib/utils"
 import { fetchLinkPreviewMetadata } from "@/lib/link-preview-client"
 import {
+  DEFAULT_LIST_SORT,
   MIGRATED_CATEGORY_FIELD_ID,
   cleanCustomFields,
   cleanLinkPreviews,
+  compareListItems,
   convertSelectFieldValues,
   formatDateValue,
   formatLinkLabel,
   formatNumberValue,
+  getCustomFieldId,
   getMatchingLinkPreview,
   getNextSelectOptionColor,
   getSafeHref,
   getSelectedOptionIds,
+  isCustomColumnKey,
+  isDefaultListSort,
   isSingleSelectField,
+  makeCustomColumnKey,
   migrateLegacyListData,
+  normalizeListSort,
   reconcileItemLinkPreviews,
   removeSelectOptionFromItems,
   resolveSelectOptions,
@@ -81,6 +89,11 @@ import {
   SelectOptionIcon,
 } from "@/components/list-field-inputs"
 import {
+  FieldVisibilityPicker,
+  type VisibilityFieldOption,
+} from "@/components/list-field-visibility"
+import { ListSortPicker } from "@/components/list-sort-picker"
+import {
   ListItemDetailDialog,
   type ListItemSavePayload,
 } from "@/components/list-item-detail-dialog"
@@ -92,16 +105,37 @@ import type {
   ListFieldValue,
   ListItem,
   ListSelectOption,
+  ListSortConfig,
 } from "@/lib/types"
 
 const MAX_ITEMS = 200
+
+type BuiltInListFieldKey = "status" | "details" | "date_created"
+
+const BUILTIN_LIST_FIELDS: {
+  key: BuiltInListFieldKey
+  label: string
+  defaultVisible: boolean
+}[] = [
+  { key: "status", label: "Status checkbox", defaultVisible: true },
+  { key: "details", label: "Description", defaultVisible: true },
+  { key: "date_created", label: "Created", defaultVisible: false },
+]
+
+const BUILTIN_LIST_LABEL_MAP: Record<BuiltInListFieldKey, string> = {
+  status: "Status checkbox",
+  details: "Description",
+  date_created: "Created",
+}
 
 // ─── SortableListRow ────────────────────────────────────────────────────────
 
 function SortableListRow({
   item,
   fields = [],
+  visibility,
   hiddenFieldId,
+  canDrag = true,
   onToggleStatus,
   onDelete,
   onEdit,
@@ -109,14 +143,16 @@ function SortableListRow({
 }: {
   item: ListItem
   fields?: ListField[]
+  visibility?: Record<string, boolean>
   hiddenFieldId?: string | null
+  canDrag?: boolean
   onToggleStatus: (id: string) => void
   onDelete: (id: string) => void
   onEdit: () => void
   onPreviewImage?: (url: string, title?: string) => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: item.id })
+    useSortable({ id: item.id, disabled: !canDrag })
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -129,6 +165,17 @@ function SortableListRow({
   const [menuOpen, setMenuOpen] = useState(false)
   const isDone = item.status === "Done"
 
+  const showStatus = visibility ? visibility["status"] !== false : true
+  const showDetails = visibility ? visibility["details"] !== false : true
+  const showCreated = visibility ? !!visibility["date_created"] : false
+
+  const createdFormatted = useMemo(() => {
+    if (!showCreated || !item.date_created) return ""
+    const dt = new Date(item.date_created)
+    if (Number.isNaN(dt.getTime())) return ""
+    return dt.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+  }, [showCreated, item.date_created])
+
   const populatedMetaFields = useMemo(() => {
     if (!fields.length || !item.custom_fields) return []
     const entries: (
@@ -139,6 +186,7 @@ function SortableListRow({
     for (const field of fields) {
       if (field.type === "image") continue
       if (hiddenFieldId && field.id === hiddenFieldId) continue
+      if (visibility && visibility[makeCustomColumnKey(field.id)] === false) continue
       if (field.type === "select") {
         const opts = resolveSelectOptions(field, item.custom_fields[field.id])
         if (opts.length > 0) {
@@ -152,18 +200,19 @@ function SortableListRow({
       }
     }
     return entries
-  }, [fields, item.custom_fields, hiddenFieldId])
+  }, [fields, item.custom_fields, hiddenFieldId, visibility])
 
   const populatedImageFields = useMemo(() => {
     if (!fields.length || !item.custom_fields) return []
     const entries: { field: ListField; value: string }[] = []
     for (const field of fields) {
       if (field.type !== "image") continue
+      if (visibility && visibility[makeCustomColumnKey(field.id)] === false) continue
       const val = sanitizeCustomFieldValue("image", item.custom_fields[field.id])
       if (typeof val === "string") entries.push({ field, value: val })
     }
     return entries
-  }, [fields, item.custom_fields])
+  }, [fields, item.custom_fields, visibility])
 
   return (
     <div
@@ -177,29 +226,37 @@ function SortableListRow({
       )}
     >
       <div
-        {...attributes}
-        {...listeners}
+        {...(canDrag ? attributes : {})}
+        {...(canDrag ? listeners : {})}
         onClick={(e) => e.stopPropagation()}
-        className="mt-0.5 flex cursor-grab items-center justify-center text-muted-foreground opacity-30 hover:opacity-100 active:cursor-grabbing"
+        title={canDrag ? "Drag to reorder" : "Clear sort to reorder"}
+        className={cn(
+          "mt-0.5 flex items-center justify-center text-muted-foreground transition-opacity",
+          canDrag
+            ? "cursor-grab opacity-30 hover:opacity-100 active:cursor-grabbing"
+            : "cursor-default opacity-15",
+        )}
       >
         <GripVertical className="h-4 w-4" />
       </div>
 
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation()
-          onToggleStatus(item.id)
-        }}
-        className={cn(
-          "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
-          isDone
-            ? "border-primary bg-primary text-primary-foreground"
-            : "border-muted-foreground text-transparent hover:border-primary",
-        )}
-      >
-        {isDone && <Check className="h-3 w-3" />}
-      </button>
+      {showStatus && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleStatus(item.id)
+          }}
+          className={cn(
+            "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
+            isDone
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-muted-foreground text-transparent hover:border-primary",
+          )}
+        >
+          {isDone && <Check className="h-3 w-3" />}
+        </button>
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         <span
@@ -210,7 +267,7 @@ function SortableListRow({
         >
           {item.description}
         </span>
-        {item.details && (
+        {showDetails && item.details && (
           <span
             className={cn(
               "mt-0.5 truncate text-xs text-muted-foreground",
@@ -220,13 +277,19 @@ function SortableListRow({
             {item.details}
           </span>
         )}
-        {populatedMetaFields.length > 0 && (
+        {(populatedMetaFields.length > 0 || createdFormatted) && (
           <div
             className={cn(
               "mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5",
               isDone && "opacity-65",
             )}
           >
+            {createdFormatted && (
+              <span className="inline-flex items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                <Calendar className="h-3 w-3 shrink-0" />
+                {createdFormatted}
+              </span>
+            )}
             {populatedMetaFields.map((entry) => {
               if (entry.kind === "select") {
                 return (
@@ -403,6 +466,8 @@ export function ListEditor({
   categories: legacyCategories = [],
   fields: rawFields = [],
   onFieldsChange = () => {},
+  sort: persistedSort = null,
+  onSortChange,
   onBatchChange,
   onBackgroundItemsUpdate,
   onViewModeChange,
@@ -414,10 +479,13 @@ export function ListEditor({
   categories?: ListCategory[]
   fields?: ListField[]
   onFieldsChange?: (fields: ListField[]) => void
+  sort?: ListSortConfig | null
+  onSortChange?: (sort: ListSortConfig | null) => void
   onBatchChange?: (patch: {
     list_items?: ListItem[]
     list_categories?: ListCategory[] | null
     list_fields?: ListField[]
+    list_sort?: ListSortConfig | null
   }) => void
   onBackgroundItemsUpdate?: (updater: (prevItems: ListItem[]) => ListItem[]) => void
   onViewModeChange?: (mode: ListViewMode) => void
@@ -464,6 +532,37 @@ export function ListEditor({
     return null
   })
 
+  const [localSort, setLocalSort] = useState<ListSortConfig | null>(() => {
+    if (onSortChange || typeof window === "undefined" || !listId) return null
+    try {
+      const raw = localStorage.getItem(`list_sort_${listId}`)
+      if (raw) return normalizeListSort(JSON.parse(raw))
+    } catch {
+      // ignore corrupted local storage
+    }
+    return null
+  })
+
+  useEffect(() => {
+    if (onSortChange || !listId) return
+    try {
+      if (localSort) {
+        localStorage.setItem(`list_sort_${listId}`, JSON.stringify(localSort))
+      } else {
+        localStorage.removeItem(`list_sort_${listId}`)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [localSort, listId, onSortChange])
+
+  const effectiveSort: ListSortConfig = useMemo(
+    () => normalizeListSort(onSortChange ? persistedSort : localSort, fields) ?? DEFAULT_LIST_SORT,
+    [onSortChange, persistedSort, localSort, fields],
+  )
+
+  const canDragItems = isDefaultListSort(effectiveSort)
+
   const [viewMode, setViewMode] = useState<ListViewMode>(() => {
     if (typeof window !== "undefined" && listId) {
       const stored = localStorage.getItem(`list_view_mode_${listId}`)
@@ -506,6 +605,56 @@ export function ListEditor({
   const [showAddFieldModal, setShowAddFieldModal] = useState(false)
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title?: string } | null>(null)
 
+  // Independent per-view field visibility for List view
+  const listFieldSpecs: DynamicColumnSpec[] = useMemo(
+    () => [
+      ...BUILTIN_LIST_FIELDS.map((f) => ({
+        key: f.key,
+        defaultVisible: f.defaultVisible,
+      })),
+      ...sortedFields.map((f) => ({
+        key: makeCustomColumnKey(f.id),
+        defaultVisible: true,
+      })),
+    ],
+    [sortedFields],
+  )
+
+  const listFieldsStorageKey = listId ? `velocity:list-view:${listId}:fields` : undefined
+  const {
+    order: listFieldOrder,
+    visibility: listFieldVisibility,
+    toggle: toggleListFieldVisibility,
+    setAllVisible: setAllListFieldsVisible,
+    reset: resetListFieldVisibility,
+  } = useDynamicTableColumns(listFieldsStorageKey, listFieldSpecs, {
+    allowNoneVisible: true,
+  })
+
+  const listVisibilityOptions: VisibilityFieldOption[] = useMemo(() => {
+    const fieldMap = new Map<string, ListField>()
+    for (const f of sortedFields) fieldMap.set(f.id, f)
+    const defaultMap = new Map<string, boolean>()
+    for (const spec of listFieldSpecs) defaultMap.set(spec.key, spec.defaultVisible)
+    const validKeys = new Set(listFieldSpecs.map((s) => s.key))
+
+    return listFieldOrder
+      .filter((k) => validKeys.has(k))
+      .map((key) => {
+        const customField = isCustomColumnKey(key)
+          ? fieldMap.get(getCustomFieldId(key))
+          : undefined
+        return {
+          key,
+          label: customField
+            ? customField.name
+            : (BUILTIN_LIST_LABEL_MAP[key as BuiltInListFieldKey] ?? key),
+          defaultVisible: defaultMap.get(key) ?? true,
+          customField,
+        }
+      })
+  }, [listFieldOrder, listFieldSpecs, sortedFields])
+
   // States for Item Modal
   const [addingInitialValues, setAddingInitialValues] = useState<
     Record<string, ListFieldValue> | null | undefined
@@ -517,11 +666,13 @@ export function ListEditor({
       list_items?: ListItem[]
       list_categories?: ListCategory[] | null
       list_fields?: ListField[]
+      list_sort?: ListSortConfig | null
     }) => {
       const finalPatch: {
         list_items?: ListItem[]
         list_categories?: ListCategory[] | null
         list_fields?: ListField[]
+        list_sort?: ListSortConfig | null
       } = { ...patch }
 
       // If this list still had legacy categories in DB, flush the migrated structure cleanly
@@ -537,8 +688,25 @@ export function ListEditor({
       }
       if (finalPatch.list_fields !== undefined) onFieldsChange(finalPatch.list_fields)
       if (finalPatch.list_items !== undefined) onChange(finalPatch.list_items)
+      if (finalPatch.list_sort !== undefined) onSortChange?.(finalPatch.list_sort)
     },
-    [hadLegacyCategories, fields, items, onBatchChange, onFieldsChange, onChange],
+    [hadLegacyCategories, fields, items, onBatchChange, onFieldsChange, onChange, onSortChange],
+  )
+
+  const handleSortChange = useCallback(
+    (next: ListSortConfig) => {
+      const normalized = normalizeListSort(next, fields)
+      if (onSortChange) {
+        if (hadLegacyCategories) {
+          commitBatch({ list_sort: normalized })
+        } else {
+          onSortChange(normalized)
+        }
+      } else {
+        setLocalSort(normalized)
+      }
+    },
+    [fields, onSortChange, hadLegacyCategories, commitBatch],
   )
 
   const commitItems = useCallback(
@@ -603,6 +771,7 @@ export function ListEditor({
 
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
+      if (!canDragItems) return
       const { active, over } = event
       if (!over || active.id === over.id) return
       const activeId = String(active.id)
@@ -620,7 +789,7 @@ export function ListEditor({
       }
       handleReorderItems(activeId, overId, targetGroupOptionId)
     },
-    [items, activeGroupByField, handleReorderItems],
+    [canDragItems, items, activeGroupByField, handleReorderItems],
   )
 
   const handleToggleStatus = useCallback(
@@ -905,9 +1074,17 @@ export function ListEditor({
       if (groupByFieldId === fieldId) {
         setGroupByFieldId(null)
       }
-      commitBatch({ list_fields: nextFields, list_items: nextItems })
+      const deletedSortedField = effectiveSort.key === makeCustomColumnKey(fieldId)
+      if (deletedSortedField && !onSortChange) {
+        setLocalSort(null)
+      }
+      commitBatch({
+        list_fields: nextFields,
+        list_items: nextItems,
+        ...(deletedSortedField ? { list_sort: null } : {}),
+      })
     },
-    [fields, items, groupByFieldId, commitBatch],
+    [fields, items, groupByFieldId, effectiveSort.key, onSortChange, commitBatch],
   )
 
   const handleToggleSelectMultiple = useCallback(
@@ -1120,17 +1297,25 @@ export function ListEditor({
     }
   }, [items, sortedFields, db, listId])
 
-  const visibleItems = useMemo(
-    () =>
-      items
-        .filter((i) => {
-          if (filter === "open") return i.status === "Open"
-          if (filter === "done") return i.status === "Done"
-          return true
-        })
-        .sort((a, b) => a.order - b.order),
-    [items, filter],
-  )
+  const visibleItems = useMemo(() => {
+    const filtered = items.filter((i) => {
+      if (filter === "open") return i.status === "Open"
+      if (filter === "done") return i.status === "Done"
+      return true
+    })
+    if (isDefaultListSort(effectiveSort)) {
+      return [...filtered].sort((a, b) => a.order - b.order)
+    }
+    return [...filtered].sort((a, b) =>
+      compareListItems(
+        a,
+        b,
+        effectiveSort.key,
+        effectiveSort.direction,
+        sortedFields,
+      ),
+    )
+  }, [items, filter, effectiveSort, sortedFields])
 
   const groupedItems = useMemo(() => {
     if (!activeGroupByField) return null
@@ -1436,6 +1621,8 @@ export function ListEditor({
           fields={sortedFields}
           filter={filter}
           groupByField={activeGroupByField}
+          sortConfig={effectiveSort}
+          onSortChange={handleSortChange}
           atLimit={atLimit}
           onToggleStatus={handleToggleStatus}
           onDeleteItem={handleDelete}
@@ -1457,6 +1644,8 @@ export function ListEditor({
           fields={sortedFields}
           filter={filter}
           groupByField={activeGroupByField}
+          sortConfig={effectiveSort}
+          onSortChange={handleSortChange}
           atLimit={atLimit}
           onToggleStatus={handleToggleStatus}
           onDeleteItem={handleDelete}
@@ -1469,9 +1658,51 @@ export function ListEditor({
         />
       ) : (
         <>
+          {/* List view sub-toolbar (matching Cards & Table views) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2">
+            <span className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
+              {visibleItems.length} {visibleItems.length === 1 ? "item" : "items"}
+              {visibleItems.length !== items.length ? ` of ${items.length}` : ""}
+            </span>
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <ListSortPicker
+                fields={sortedFields}
+                sortConfig={effectiveSort}
+                onChange={handleSortChange}
+              />
+
+              <button
+                type="button"
+                onClick={() => setShowFieldsModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground whitespace-nowrap"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Fields</span>
+                {sortedFields.length > 0 && (
+                  <span className="rounded bg-muted px-1.5 font-mono text-xs text-muted-foreground">
+                    {sortedFields.length}
+                  </span>
+                )}
+              </button>
+
+              <FieldVisibilityPicker
+                title="Show in list"
+                triggerLabel="List fields"
+                triggerIcon={<List className="h-3.5 w-3.5 shrink-0" />}
+                options={listVisibilityOptions}
+                visibility={listFieldVisibility}
+                onToggle={toggleListFieldVisibility}
+                onSetAllVisible={setAllListFieldsVisible}
+                onReset={resetListFieldVisibility}
+                onAddField={() => setShowAddFieldModal(true)}
+              />
+            </div>
+          </div>
+
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
             {groupedItems && activeGroupByField ? (
-              <div className="flex flex-col gap-6 p-0 mt-2">
+              <div className="flex flex-col gap-6 p-0 mt-1">
                 {groupedItems.map((group) => (
                   <div key={group.id} className="flex flex-col gap-2">
                     <div className="sticky top-0 z-10 flex items-center justify-between bg-background/95 md:bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-background/75 md:supports-[backdrop-filter]:bg-card/75 py-2 px-1">
@@ -1523,7 +1754,9 @@ export function ListEditor({
                             key={item.id}
                             item={item}
                             fields={sortedFields}
+                            visibility={listFieldVisibility}
                             hiddenFieldId={activeGroupByField.id}
+                            canDrag={canDragItems}
                             onToggleStatus={handleToggleStatus}
                             onDelete={handleDelete}
                             onEdit={() => setEditingItem(item)}
@@ -1537,7 +1770,7 @@ export function ListEditor({
               </div>
             ) : (
               <SortableContext items={visibleItems.map((i) => i.id)} strategy={verticalListSortingStrategy}>
-                <div className="flex flex-col gap-2 mt-2">
+                <div className="flex flex-col gap-2 mt-1">
                   {visibleItems.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-10 text-center">
                       <p className="text-sm font-medium text-muted-foreground">
@@ -1555,6 +1788,8 @@ export function ListEditor({
                         key={item.id}
                         item={item}
                         fields={sortedFields}
+                        visibility={listFieldVisibility}
+                        canDrag={canDragItems}
                         onToggleStatus={handleToggleStatus}
                         onDelete={handleDelete}
                         onEdit={() => setEditingItem(item)}

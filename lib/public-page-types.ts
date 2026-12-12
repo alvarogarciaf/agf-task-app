@@ -2,6 +2,7 @@ import type {
   ListCategory,
   ListField,
   ListItem,
+  ListSortConfig,
   ObjectType,
 } from "@/lib/types"
 
@@ -32,5 +33,6 @@ export interface PublicPageData {
   list_items: ListItem[] | null
   list_categories: ListCategory[] | null
   list_fields: ListField[] | null
+  list_sort: ListSortConfig | null
   embedded_tasks: Record<string, PublicEmbeddedTask>
 }

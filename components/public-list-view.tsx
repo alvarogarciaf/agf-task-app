@@ -36,16 +36,20 @@ import {
   SelectOptionBadge,
   SelectOptionIcon,
 } from "@/components/list-field-inputs"
+import { ListSortPicker } from "@/components/list-sort-picker"
 import { useIsMobile } from "@/hooks/use-mobile"
 import {
+  DEFAULT_LIST_SORT,
   compareListItems,
   formatDateValue,
   formatLinkLabel,
   formatNumberValue,
   getMatchingLinkPreview,
   getSafeHref,
+  isDefaultListSort,
   isSingleSelectField,
   migrateLegacyListData,
+  normalizeListSort,
   resolveSelectOptions,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils"
@@ -56,6 +60,7 @@ import type {
   ListFieldType,
   ListItem,
   ListSelectOption,
+  ListSortConfig,
 } from "@/lib/types"
 
 type PublicListViewMode = "list" | "cards" | "table"
@@ -65,6 +70,7 @@ interface PublicListViewProps {
   items: ListItem[]
   categories?: ListCategory[]
   fields: ListField[]
+  initialSort?: ListSortConfig | null
   onViewModeChange?: (mode: PublicListViewMode) => void
 }
 
@@ -149,6 +155,7 @@ export function PublicListView({
   items: rawItems,
   categories: legacyCategories = [],
   fields: rawFields,
+  initialSort = null,
   onViewModeChange,
 }: PublicListViewProps) {
   const isMobile = useIsMobile()
@@ -176,8 +183,11 @@ export function PublicListView({
   const [filter, setFilter] = useState<StatusFilter>("all")
   const [groupByFieldId, setGroupByFieldId] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<PublicListViewMode>("list")
-  const [sortKey, setSortKey] = useState<string>("order")
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc")
+  const [sortConfig, setSortConfig] = useState<ListSortConfig>(
+    () => normalizeListSort(initialSort, sortedFields) ?? DEFAULT_LIST_SORT,
+  )
+  const sortKey = sortConfig.key
+  const sortDirection = sortConfig.direction
   const [selectedItem, setSelectedItem] = useState<ListItem | null>(null)
   const [lightboxImage, setLightboxImage] = useState<{
     url: string
@@ -231,18 +241,11 @@ export function PublicListView({
       return true
     })
     return [...filtered].sort((a, b) =>
-      effectiveViewMode === "table"
-        ? compareListItems(a, b, sortKey, sortDirection, sortedFields)
-        : a.order - b.order,
+      isDefaultListSort(sortConfig)
+        ? a.order - b.order
+        : compareListItems(a, b, sortConfig.key, sortConfig.direction, sortedFields),
     )
-  }, [
-    items,
-    filter,
-    effectiveViewMode,
-    sortKey,
-    sortDirection,
-    sortedFields,
-  ])
+  }, [items, filter, sortConfig, sortedFields])
 
   const groupedItems = useMemo(() => {
     if (!activeGroupByField) return null
@@ -286,17 +289,11 @@ export function PublicListView({
   }, [visibleItems, activeGroupByField])
 
   const toggleSort = (key: string) => {
-    if (sortKey === key) {
-      if (sortDirection === "asc") {
-        setSortDirection("desc")
-      } else {
-        setSortKey("order")
-        setSortDirection("asc")
-      }
-    } else {
-      setSortKey(key)
-      setSortDirection("asc")
-    }
+    setSortConfig((prev) => {
+      if (prev.key !== key) return { key, direction: "asc" }
+      if (prev.direction === "asc") return { key, direction: "desc" }
+      return DEFAULT_LIST_SORT
+    })
   }
 
   const renderFieldValue = (item: ListItem, field: ListField) => {
@@ -786,6 +783,13 @@ export function PublicListView({
             </DropdownMenu>
           </>
         )}
+
+        <ListSortPicker
+          fields={sortedFields}
+          sortConfig={sortConfig}
+          onChange={setSortConfig}
+          variant="pill"
+        />
 
         <div
           role="radiogroup"

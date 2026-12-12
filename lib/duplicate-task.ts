@@ -1,5 +1,5 @@
 import type { ListFieldValue, ListItem, Task } from "@/lib/types"
-import { migrateLegacyListData } from "@/lib/list-field-utils"
+import { migrateLegacyListData, normalizeListSort } from "@/lib/list-field-utils"
 
 /**
  * Builds an identical copy of a task or note with a `[DUP] ` description prefix,
@@ -71,6 +71,9 @@ export function buildDuplicatedTask(source: Task, defaultUrgencyId = "u_low"): T
     list_categories: null,
     list_fields: Array.isArray(sourceListFields)
       ? JSON.parse(JSON.stringify(sourceListFields))
+      : null,
+    list_sort: plain.is_list
+      ? normalizeListSort(plain.list_sort, sourceListFields)
       : null,
     is_public: false,
     public_id: null,

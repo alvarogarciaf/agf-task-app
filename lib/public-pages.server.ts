@@ -17,7 +17,7 @@ import type {
   ListSelectOption,
   ObjectType,
 } from "@/lib/types"
-import { migrateLegacyListData } from "@/lib/list-field-utils"
+import { migrateLegacyListData, normalizeListSort } from "@/lib/list-field-utils"
 import type {
   PublicEmbeddedTask,
   PublicPageData,
@@ -400,6 +400,8 @@ export async function getPublicPageBySlug(
       })
     : null
 
+  const finalListFields = migratedList ? migratedList.list_fields : rawListFields
+
   return {
     id: taskId,
     public_id: publicId,
@@ -417,7 +419,8 @@ export async function getPublicPageBySlug(
     is_list: isList,
     list_items: migratedList ? migratedList.list_items : rawListItems,
     list_categories: null,
-    list_fields: migratedList ? migratedList.list_fields : rawListFields,
+    list_fields: finalListFields,
+    list_sort: isList ? normalizeListSort(raw.list_sort, finalListFields) : null,
     embedded_tasks: embeddedTasks,
   }
 }

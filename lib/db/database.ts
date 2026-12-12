@@ -193,6 +193,11 @@ export const getDatabase = async (userUid: string) => {
               oldDoc.list_categories = null;
             }
             return oldDoc;
+          },
+          // 21: Migrate from version 20 to 21 (add persisted list_sort config)
+          21: (oldDoc: any) => {
+            oldDoc.list_sort = oldDoc.list_sort ?? null;
+            return oldDoc;
           }
         }
       },

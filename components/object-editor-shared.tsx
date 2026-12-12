@@ -43,6 +43,7 @@ import type {
   ListItem,
   ListCategory,
   ListField,
+  ListSortConfig,
   ObjectType,
   Person,
   Project,
@@ -193,6 +194,7 @@ function toPlain(t: Task | null) {
     list_items: data.list_items ?? null,
     list_categories: data.list_categories ?? null,
     list_fields: data.list_fields ?? null,
+    list_sort: data.list_sort ?? null,
     is_public: data.is_public ?? false,
     public_id: data.public_id ?? null,
   }
@@ -589,8 +591,12 @@ export function useObjectDraft({
     update("list_fields", fields)
   }, [update])
 
+  const updateListSort = useCallback((sort: ListSortConfig | null) => {
+    update("list_sort", sort)
+  }, [update])
+
   const updateListBatch = useCallback(
-    (patch: Partial<Pick<Task, "list_items" | "list_categories" | "list_fields">>) => {
+    (patch: Partial<Pick<Task, "list_items" | "list_categories" | "list_fields" | "list_sort">>) => {
       setDraft((prev) => {
         if (!prev) return prev
         const next: Task = { ...prev, ...patch }
@@ -664,6 +670,7 @@ export function useObjectDraft({
     updateListItems,
     updateListCategories,
     updateListFields,
+    updateListSort,
     updateListBatch,
     updateListItemsBackground,
     dirty,
@@ -1150,6 +1157,8 @@ export function ObjectDetailsEditor({
   onListCategoriesChange,
   listFields,
   onListFieldsChange,
+  listSort,
+  onListSortChange,
   onListBatchChange,
   onListItemsBackgroundUpdate,
   onListViewModeChange,
@@ -1169,10 +1178,13 @@ export function ObjectDetailsEditor({
   onListCategoriesChange?: (categories: ListCategory[]) => void
   listFields?: ListField[] | null
   onListFieldsChange?: (fields: ListField[]) => void
+  listSort?: ListSortConfig | null
+  onListSortChange?: (sort: ListSortConfig | null) => void
   onListBatchChange?: (patch: {
     list_items?: ListItem[]
     list_categories?: ListCategory[] | null
     list_fields?: ListField[]
+    list_sort?: ListSortConfig | null
   }) => void
   onListItemsBackgroundUpdate?: (updater: (prevItems: ListItem[]) => ListItem[]) => void
   onListViewModeChange?: (mode: ListViewMode) => void
@@ -1222,6 +1234,8 @@ export function ObjectDetailsEditor({
           categories={listCategories ?? []}
           fields={listFields ?? []}
           onFieldsChange={onListFieldsChange ?? (() => {})}
+          sort={listSort ?? null}
+          onSortChange={onListSortChange}
           onBatchChange={onListBatchChange}
           onBackgroundItemsUpdate={onListItemsBackgroundUpdate}
           onViewModeChange={onListViewModeChange}

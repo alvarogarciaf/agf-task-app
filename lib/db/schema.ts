@@ -3,7 +3,7 @@ import type { Task, Project, Person, Context } from '../types';
 
 export const taskSchemaLiteral = {
   title: 'task schema',
-  version: 20,
+  version: 21,
   description: 'describes a task or note (unified object)',
   primaryKey: 'id',
   type: 'object',
@@ -121,6 +121,15 @@ export const taskSchemaLiteral = {
         },
         required: ['id', 'name', 'type', 'order'],
       },
+    },
+    list_sort: {
+      type: ['object', 'null'],
+      default: null,
+      properties: {
+        key:       { type: 'string' },
+        direction: { type: 'string', enum: ['asc', 'desc'] },
+      },
+      required: ['key', 'direction'],
     },
     is_public: { type: ['boolean', 'null'], default: false },
     public_id: { type: ['string', 'null'], default: null },

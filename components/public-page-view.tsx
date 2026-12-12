@@ -721,6 +721,7 @@ export function PublicPageView({ page }: { page: PublicPageData }) {
               items={page.list_items ?? []}
               categories={page.list_categories ?? []}
               fields={page.list_fields ?? []}
+              initialSort={page.list_sort ?? null}
               onViewModeChange={setListViewMode}
             />
           ) : (

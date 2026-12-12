@@ -49,6 +49,7 @@ import { useDynamicTableColumns, type DynamicColumnSpec } from "@/hooks/use-tabl
 import { useIsMobile } from "@/hooks/use-mobile"
 import { cn } from "@/lib/utils"
 import {
+  DEFAULT_LIST_SORT,
   compareListItems,
   formatDateValue,
   formatLinkLabel,
@@ -57,6 +58,7 @@ import {
   getMatchingLinkPreview,
   getSafeHref,
   isCustomColumnKey,
+  isDefaultListSort,
   makeCustomColumnKey,
   normalizeDateValue,
   resolveSelectOptions,
@@ -69,11 +71,13 @@ import {
   SelectFieldCombobox,
   SelectOptionIcon,
 } from "@/components/list-field-inputs"
+import { ListSortPicker } from "@/components/list-sort-picker"
 import type {
   ListField,
   ListFieldValue,
   ListItem,
   ListSelectOption,
+  ListSortConfig,
 } from "@/lib/types"
 
 type BuiltInColumnKey = "status" | "description" | "details" | "date_created"
@@ -246,6 +250,8 @@ export function ListTableView({
   fields,
   filter,
   groupByField,
+  sortConfig,
+  onSortChange,
   atLimit,
   onToggleStatus,
   onDeleteItem,
@@ -265,6 +271,8 @@ export function ListTableView({
   fields: ListField[]
   filter: "all" | "open" | "done"
   groupByField: ListField | null
+  sortConfig: ListSortConfig
+  onSortChange: (sort: ListSortConfig) => void
   atLimit: boolean
   onToggleStatus: (id: string) => void
   onDeleteItem: (id: string) => void
@@ -335,11 +343,6 @@ export function ListTableView({
     () => orderableKeys.filter((k) => visibility[k]),
     [orderableKeys, visibility],
   )
-
-  const [sortConfig, setSortConfig] = useState<{
-    key: string
-    direction: "asc" | "desc"
-  }>({ key: "order", direction: "asc" })
 
   const [dragColKey, setDragColKey] = useState<string | null>(null)
   const [dropColTarget, setDropColTarget] = useState<string | null>(null)
@@ -460,13 +463,6 @@ export function ListTableView({
     return groupedItems.flatMap((g) => g.items)
   }, [groupedItems, sortedItems])
 
-  // Reset sort if sorted column was deleted
-  useEffect(() => {
-    if (isCustomColumnKey(sortConfig.key) && !fieldMap.has(getCustomFieldId(sortConfig.key))) {
-      setSortConfig({ key: "order", direction: "asc" })
-    }
-  }, [sortConfig.key, fieldMap])
-
   // Re-focus cell when exiting inline edit mode
   useEffect(() => {
     if (selectedCell && !editingCell && !openPopoverCell) {
@@ -475,11 +471,13 @@ export function ListTableView({
   }, [selectedCell, editingCell, openPopoverCell])
 
   const handleSortClick = (key: string) => {
-    setSortConfig((prev) => {
-      if (prev.key !== key) return { key, direction: "asc" }
-      if (prev.direction === "asc") return { key, direction: "desc" }
-      return { key: "order", direction: "asc" }
-    })
+    if (sortConfig.key !== key) {
+      onSortChange({ key, direction: "asc" })
+    } else if (sortConfig.direction === "asc") {
+      onSortChange({ key, direction: "desc" })
+    } else {
+      onSortChange(DEFAULT_LIST_SORT)
+    }
   }
 
   const navigateCell = useCallback(
@@ -544,7 +542,7 @@ export function ListTableView({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
-  const canDragRows = sortConfig.key === "order" && sortConfig.direction === "asc"
+  const canDragRows = isDefaultListSort(sortConfig)
 
   const handleDragEnd = (event: DragEndEvent) => {
     if (!canDragRows) return
@@ -1132,10 +1130,10 @@ export function ListTableView({
             {sortedItems.length} {sortedItems.length === 1 ? "item" : "items"}
             {sortedItems.length !== allItemsCount ? ` of ${allItemsCount}` : ""}
           </span>
-          {sortConfig.key !== "order" && (
+          {!isDefaultListSort(sortConfig) && (
             <button
               type="button"
-              onClick={() => setSortConfig({ key: "order", direction: "asc" })}
+              onClick={() => onSortChange(DEFAULT_LIST_SORT)}
               className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20"
               title="Reset to manual order"
             >
@@ -1145,7 +1143,13 @@ export function ListTableView({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ListSortPicker
+            fields={sortedFields}
+            sortConfig={sortConfig}
+            onChange={onSortChange}
+          />
+
           <button
             type="button"
             onClick={onOpenFieldsManager}

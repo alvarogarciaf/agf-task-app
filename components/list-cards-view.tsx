@@ -34,10 +34,8 @@ import {
 } from "lucide-react"
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -53,20 +51,26 @@ import {
   getMatchingLinkPreview,
   getSafeHref,
   isCustomColumnKey,
+  isDefaultListSort,
   makeCustomColumnKey,
   resolveSelectOptions,
   sanitizeCustomFieldValue,
 } from "@/lib/list-field-utils"
 import {
-  FieldTypeIcon,
   SelectOptionBadge,
   SelectOptionIcon,
 } from "@/components/list-field-inputs"
+import {
+  FieldVisibilityPicker,
+  type VisibilityFieldOption,
+} from "@/components/list-field-visibility"
+import { ListSortPicker } from "@/components/list-sort-picker"
 import type {
   ListField,
   ListFieldValue,
   ListItem,
   ListSelectOption,
+  ListSortConfig,
 } from "@/lib/types"
 
 type BuiltInCardFieldKey = "status" | "details" | "date_created"
@@ -89,13 +93,15 @@ const BUILTIN_CARD_LABEL_MAP: Record<BuiltInCardFieldKey, string> = {
 
 function SortableCardWrapper({
   id,
+  canDrag,
   children,
 }: {
   id: string
+  canDrag: boolean
   children: React.ReactNode
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id })
+    useSortable({ id, disabled: !canDrag })
 
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
@@ -106,7 +112,13 @@ function SortableCardWrapper({
   }
 
   return (
-    <div ref={setNodeRef} style={style} className="h-full" {...attributes} {...listeners}>
+    <div
+      ref={setNodeRef}
+      style={style}
+      className="h-full"
+      {...(canDrag ? attributes : {})}
+      {...(canDrag ? listeners : {})}
+    >
       {children}
     </div>
   )
@@ -119,6 +131,8 @@ export function ListCardsView({
   fields,
   filter,
   groupByField,
+  sortConfig,
+  onSortChange,
   atLimit,
   onToggleStatus,
   onDeleteItem,
@@ -135,6 +149,8 @@ export function ListCardsView({
   fields: ListField[]
   filter: "all" | "open" | "done"
   groupByField: ListField | null
+  sortConfig: ListSortConfig
+  onSortChange: (sort: ListSortConfig) => void
   atLimit: boolean
   onToggleStatus: (id: string) => void
   onDeleteItem: (id: string) => void
@@ -169,7 +185,7 @@ export function ListCardsView({
   )
 
   const storageKey = listId ? `velocity:list-cards:${listId}:fields` : undefined
-  const { order, visibility, toggle, reset } = useDynamicTableColumns(
+  const { order, visibility, toggle, setAllVisible, reset } = useDynamicTableColumns(
     storageKey,
     fieldSpecs,
     { allowNoneVisible: true },
@@ -181,6 +197,12 @@ export function ListCardsView({
     return map
   }, [sortedFields])
 
+  const defaultVisMap = useMemo(() => {
+    const map = new Map<string, boolean>()
+    for (const spec of fieldSpecs) map.set(spec.key, spec.defaultVisible)
+    return map
+  }, [fieldSpecs])
+
   const validFieldKeys = useMemo(
     () => new Set(fieldSpecs.map((f) => f.key)),
     [fieldSpecs],
@@ -189,11 +211,6 @@ export function ListCardsView({
   const selectableKeys = useMemo(
     () => order.filter((k) => validFieldKeys.has(k)),
     [order, validFieldKeys],
-  )
-
-  const visibleCount = useMemo(
-    () => selectableKeys.filter((k) => !!visibility[k]).length,
-    [selectableKeys, visibility],
   )
 
   const getFieldLabel = useCallback(
@@ -213,6 +230,17 @@ export function ListCardsView({
       return fieldMap.get(getCustomFieldId(key))
     },
     [fieldMap],
+  )
+
+  const visibilityOptions: VisibilityFieldOption[] = useMemo(
+    () =>
+      selectableKeys.map((key) => ({
+        key,
+        label: getFieldLabel(key),
+        defaultVisible: defaultVisMap.get(key) ?? true,
+        customField: getCustomField(key),
+      })),
+    [selectableKeys, getFieldLabel, defaultVisMap, getCustomField],
   )
 
   const visibleImageFields = useMemo(
@@ -312,7 +340,10 @@ export function ListCardsView({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 
+  const canDragCards = isDefaultListSort(sortConfig)
+
   const handleDragEnd = (event: DragEndEvent) => {
+    if (!canDragCards) return
     const { active, over } = event
     if (!over || active.id === over.id) return
     const activeId = String(active.id)
@@ -398,7 +429,7 @@ export function ListCardsView({
       : ""
 
     return (
-      <SortableCardWrapper key={item.id} id={item.id}>
+      <SortableCardWrapper key={item.id} id={item.id} canDrag={canDragCards}>
         <MediaCard
           imageUrl={coverImage?.url ?? null}
           imageAlt={coverImage?.title ?? item.description}
@@ -623,11 +654,17 @@ export function ListCardsView({
           {items.length !== allItemsCount ? ` of ${allItemsCount}` : ""}
         </span>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <ListSortPicker
+            fields={sortedFields}
+            sortConfig={sortConfig}
+            onChange={onSortChange}
+          />
+
           <button
             type="button"
             onClick={onOpenFieldsManager}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground whitespace-nowrap"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>Fields</span>
@@ -638,66 +675,23 @@ export function ListCardsView({
             )}
           </button>
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Card fields</span>
-                <span className="ml-0.5 rounded bg-muted px-1.5 font-mono text-xs text-muted-foreground">
-                  {visibleCount}/{selectableKeys.length}
-                </span>
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              <DropdownMenuLabel className="font-mono text-xs uppercase tracking-wider text-muted-foreground">
-                Show on cards
-              </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {selectableKeys.map((key) => {
-                const field = getCustomField(key)
-                return (
-                  <DropdownMenuCheckboxItem
-                    key={key}
-                    checked={!!visibility[key]}
-                    onCheckedChange={() => toggle(key)}
-                    onSelect={(e) => e.preventDefault()}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      {field && (
-                        <FieldTypeIcon
-                          type={field.type}
-                          multiple={field.multiple}
-                          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                        />
-                      )}
-                      <span className="truncate">{getFieldLabel(key)}</span>
-                    </span>
-                  </DropdownMenuCheckboxItem>
-                )
-              })}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onSelect={onOpenAddField}
-                className="text-xs font-medium text-primary"
-              >
-                <Plus className="mr-2 h-3.5 w-3.5" />
-                Add field
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => reset()} className="text-xs">
-                <RotateCcw className="mr-2 h-3 w-3" />
-                Reset to defaults
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <FieldVisibilityPicker
+            title="Show on cards"
+            triggerLabel="Card fields"
+            triggerIcon={<LayoutGrid className="h-3.5 w-3.5 shrink-0" />}
+            options={visibilityOptions}
+            visibility={visibility}
+            onToggle={toggle}
+            onSetAllVisible={setAllVisible}
+            onReset={reset}
+            onAddField={onOpenAddField}
+          />
 
           {filter !== "done" && !atLimit && (
             <button
               type="button"
               onClick={() => onAddItem()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
               Add item

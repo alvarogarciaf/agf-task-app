@@ -781,6 +781,7 @@ export async function createItem(uid: string, input: CreateItemInput): Promise<E
     list_items: listItems,
     list_categories: null,
     list_fields: isList ? listFields : null,
+    list_sort: null,
     is_public: false,
     public_id: null,
   };

@@ -142,6 +142,7 @@ export function ObjectFullScreenView({
     updateListItems,
     updateListCategories,
     updateListFields,
+    updateListSort,
     updateListBatch,
     updateListItemsBackground,
   } = useObjectDraft({
@@ -622,6 +623,8 @@ export function ObjectFullScreenView({
               onListCategoriesChange={updateListCategories}
               listFields={draft.list_fields}
               onListFieldsChange={updateListFields}
+              listSort={draft.list_sort}
+              onListSortChange={updateListSort}
               onListBatchChange={updateListBatch}
               onListItemsBackgroundUpdate={updateListItemsBackground}
               onListViewModeChange={setListViewMode}

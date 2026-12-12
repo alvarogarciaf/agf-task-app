@@ -6,6 +6,7 @@ import type {
   ListFieldValue,
   ListItem,
   ListSelectOption,
+  ListSortConfig,
 } from "@/lib/types"
 
 export interface ListFieldTypeMeta {
@@ -810,4 +811,80 @@ export function compareListItems(
   }
 
   return a.order - b.order
+}
+
+export const DEFAULT_LIST_SORT: ListSortConfig = {
+  key: "order",
+  direction: "asc",
+}
+
+const BUILTIN_SORT_KEYS = new Set([
+  "order",
+  "status",
+  "description",
+  "details",
+  "date_created",
+])
+
+export function isDefaultListSort(sort?: ListSortConfig | null): boolean {
+  if (!sort) return true
+  return sort.key === "order" && sort.direction === "asc"
+}
+
+/**
+ * Validates and normalizes a persisted list_sort value.
+ * Returns `null` when unset, invalid, referencing a deleted custom field,
+ * or equivalent to default manual order ({ key: "order", direction: "asc" }).
+ */
+export function normalizeListSort(
+  raw: unknown,
+  fields?: ListField[] | null,
+): ListSortConfig | null {
+  if (!raw || typeof raw !== "object") return null
+  const candidate = raw as { key?: unknown; direction?: unknown }
+  if (typeof candidate.key !== "string" || !candidate.key) return null
+  const direction =
+    candidate.direction === "desc"
+      ? "desc"
+      : candidate.direction === "asc"
+        ? "asc"
+        : null
+  if (!direction) return null
+
+  const key = candidate.key
+  if (key === "order" && direction === "asc") return null
+
+  if (!BUILTIN_SORT_KEYS.has(key)) {
+    if (!isCustomColumnKey(key)) return null
+    if (fields) {
+      const fieldId = getCustomFieldId(key)
+      if (!fields.some((f) => f.id === fieldId)) return null
+    }
+  }
+
+  return { key, direction }
+}
+
+export function getDefaultSortDirection(key: string): "asc" | "desc" {
+  if (key === "date_created") return "desc"
+  return "asc"
+}
+
+export function getSortDirectionLabels(
+  key: string,
+  field?: ListField,
+): { asc: string; desc: string } {
+  if (key === "order") {
+    return { asc: "Manual order", desc: "Reverse manual" }
+  }
+  if (key === "status") {
+    return { asc: "Open first", desc: "Done first" }
+  }
+  if (key === "date_created" || field?.type === "date") {
+    return { asc: "Oldest → Newest", desc: "Newest → Oldest" }
+  }
+  if (field?.type === "number") {
+    return { asc: "Low → High", desc: "High → Low" }
+  }
+  return { asc: "A → Z", desc: "Z → A" }
 }

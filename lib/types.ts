@@ -29,6 +29,11 @@ export interface ListField {
   options?: ListSelectOption[] | null
 }
 
+export interface ListSortConfig {
+  key: string
+  direction: "asc" | "desc"
+}
+
 export interface LinkFieldPreview {
   url: string
   title?: string | null
@@ -91,6 +96,8 @@ export interface AppObject {
   list_categories?: ListCategory[] | null
   /** Custom field definitions for this list database. Only meaningful when is_list = true */
   list_fields?: ListField[] | null
+  /** Persisted sort order for list items. Only meaningful when is_list = true */
+  list_sort?: ListSortConfig | null
   /** When true, anyone with the link can view this task/note read-only */
   is_public?: boolean | null
   /** Unguessable random slug for the public URL (/p/<public_id>) */
